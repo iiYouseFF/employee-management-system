@@ -2,6 +2,7 @@
 import { addDays, formatMoney, formatNumber, getTodayISO } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import SearchableSelect from '@/shared/ui/SearchableSelect'
 import { toSearchableOptions } from '@/shared/ui/searchableSelectUtils'
 import InvoiceLineEditor, { type LineItem } from '@/features/sales/InvoiceLineEditor'
@@ -465,6 +466,7 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
   // ── Bulk selection (print/delete the checked rows on this page) ─────────────
   const canSelect = canExportPrint || !isReadOnly
   const [bulkPrinting, setBulkPrinting] = useState(false)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
   const selection = useRowSelection(
     paginatedInvoices as Record<string, unknown>[],
     (invoice) => String(invoice.id)
@@ -472,6 +474,8 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
 
   const handleBulkPrint = async () => {
     if (bulkPrinting) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     setBulkPrinting(true)
     try {
       const result = await printInvoicesBatch({
@@ -482,6 +486,7 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
         companyName: settings?.title || 'المؤسسة المصرية لتوزيع المواد الغذائية',
         dir: document.documentElement.dir === 'ltr' ? 'ltr' : 'rtl',
         title: 'فواتير البيع الآجل المحددة',
+        paperSize,
       })
       if (result.printed && result.failed === 0) selection.clear()
       if (!result.printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
@@ -864,6 +869,7 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
           onClose={() => setPrintPrompt(null)}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

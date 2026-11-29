@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import StatementTable from '@/features/statements/StatementTable'
 import WhatsAppShareButton from '@/shared/ui/WhatsAppShareButton'
 import StatementReferenceModal from '@/features/statements/StatementReferenceModal'
@@ -27,6 +28,7 @@ export default function CumulativeCustomerStatementModal({
   const [toDate, setToDate] = useState<string>('')
   const [sharing, setSharing] = useState<boolean>(false)
   const [selectedRef, setSelectedRef] = useState<StatementRow | null>(null)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
   const { can } = useAuth()
   const canExportPrint = can('export_print')
 
@@ -40,13 +42,15 @@ export default function CumulativeCustomerStatementModal({
 
   const handlePrint = async () => {
     if (!statementRows || statementRows.length === 0) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     await printCustomerStatement({
       customer,
       statementRows,
       companyName: settings?.title || 'شركة توريد',
       fromDate: fromDate || undefined,
       toDate: toDate || undefined,
-    })
+    }, paperSize)
   }
 
   const handleShareWhatsApp = async () => {
@@ -96,6 +100,7 @@ export default function CumulativeCustomerStatementModal({
   }
 
   return (
+    <>
     <Modal
       onClose={onClose}
       title={`كشف حساب تراكمي تفصيلي: ${customer.name}`}
@@ -189,5 +194,7 @@ export default function CumulativeCustomerStatementModal({
         />
       )}
     </Modal>
+    {printSizePrompt}
+    </>
   )
 }

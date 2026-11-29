@@ -1,6 +1,7 @@
 import { formatNumber, monthNames } from '@/shared/lib/format'
 import { printGeneralReport, printLowStockReport } from '@/features/reporting/pdfGenerators'
 import type { LowStockReportRow } from '@/features/reporting/pdfGenerators'
+import type { PaperSize } from '@/shared/lib/pdfShare'
 
 export type Cell = string | number | { date: string | null } | { money: number }
 
@@ -379,17 +380,17 @@ function lowStockRowsFromReport(report: Report): LowStockReportRow[] {
   }))
 }
 
-export async function printReport(report: Report, company?: string): Promise<boolean> {
+export async function printReport(report: Report, company?: string, paperSize?: PaperSize): Promise<boolean> {
   const companyName = company || 'شركة توريد'
   const isLowStock =
     report.sections.some((section) => section.key === 'low_stock') ||
     /نواقص المخزون/.test(report.title || '')
 
   if (isLowStock) {
-    return printLowStockReport({ rows: lowStockRowsFromReport(report), companyName })
+    return printLowStockReport({ rows: lowStockRowsFromReport(report), companyName }, paperSize)
   }
 
-  return printGeneralReport({ report, companyName })
+  return printGeneralReport({ report, companyName }, paperSize)
 }
 
 export function exportReportCsv(report: Report, filename: string, company?: string) {

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import { formatMoney, formatNumber } from '@/shared/lib/format'
 import { useAuth } from '@/features/auth/useAuth'
 import { useSettings } from '@/features/settings/useSettings'
@@ -53,6 +54,7 @@ export default function SupplierPurchaseDetailsModal({ purchase, supplierName, o
   const canPrint = can('export_print')
   const [printing, setPrinting] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const dir: 'rtl' | 'ltr' = typeof document !== 'undefined' && document.documentElement.dir === 'ltr' ? 'ltr' : 'rtl'
   const companyName = settings?.title || 'المؤسسة المصرية لتوزيع المواد الغذائية'
@@ -60,6 +62,8 @@ export default function SupplierPurchaseDetailsModal({ purchase, supplierName, o
 
   const handlePrint = async () => {
     if (printing || isPending || isError) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     setPrinting(true)
     setActionError('')
     try {
@@ -73,7 +77,7 @@ export default function SupplierPurchaseDetailsModal({ purchase, supplierName, o
         total,
         lines,
         dir,
-      })
+      }, paperSize)
       if (!printed) setActionError('يرجى السماح بالنوافذ المنبثقة للطباعة')
     } catch (err) {
       setActionError((err as Error)?.message || 'تعذر طباعة فاتورة المشتريات')
@@ -94,6 +98,7 @@ export default function SupplierPurchaseDetailsModal({ purchase, supplierName, o
   )
 
   return (
+    <>
     <Modal
       title={title}
       subtitle={`المورد: ${supplierName}`}
@@ -199,5 +204,7 @@ export default function SupplierPurchaseDetailsModal({ purchase, supplierName, o
         </section>
       </div>
     </Modal>
+    {printSizePrompt}
+    </>
   )
 }

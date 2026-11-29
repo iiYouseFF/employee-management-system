@@ -15,6 +15,7 @@ import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import {
   useAddPayment,
   useUpdatePayment,
@@ -147,8 +148,10 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
     0
   )
 
-  const handlePrintReceipt = (payment: any) => {
-    void printCustomerPaymentReceipt({
+  const handlePrintReceipt = async (payment: any) => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printCustomerPaymentReceipt({
       companyName,
       date: payment.date || '',
       customerName: customerName(payment.customer_id),
@@ -156,13 +159,14 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
       invoiceNo: invoiceNo(payment.credit_invoice_id),
       amount: Number(payment.amount || 0),
       method: payment.method || 'نقدي',
-    }).then((printed) => {
-      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
-    })
+    }, paperSize)
+    if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
 
-  const handlePrintList = () => {
-    void printGenericDocument({
+  const handlePrintList = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printGenericDocument({
       companyName,
       title: 'سجل دفعات وتحصيلات العملاء',
       subtitle: from || to ? `من ${from || 'البداية'} إلى ${to || 'اليوم'}` : undefined,
@@ -184,9 +188,8 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
         formatMoney(payment.amount || 0, { withCurrency: false }),
         payment.method || '-',
       ]),
-    }).then((printed) => {
-      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
-    })
+    }, paperSize)
+    if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
 
   // Pagination state
@@ -208,12 +211,15 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
 
   // ── Bulk selection (print/delete the checked rows on this page) ─────────────
   const canSelect = canPrint || !isReadOnly
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
   const selection = useRowSelection(
     paginatedPayments as Record<string, unknown>[],
     (payment) => String(payment.id)
   )
 
   const handleBulkPrint = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     const printed = await printGenericDocument({
       companyName,
       title: 'الدفعات المحددة',
@@ -235,7 +241,7 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
         formatMoney(Number(payment.amount || 0), { withCurrency: false }),
         String(payment.method || '-'),
       ]),
-    })
+    }, paperSize)
     if (printed) selection.clear()
     else showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
@@ -615,6 +621,7 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
           ]}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

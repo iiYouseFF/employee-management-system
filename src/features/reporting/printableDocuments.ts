@@ -1,6 +1,6 @@
 import { formatNumber } from '@/shared/lib/format'
 import { buildUnifiedReportTemplate } from '@/features/reporting/pdfGenerators'
-import { printHtml } from '@/shared/lib/pdfShare'
+import { printHtml, type PaperSize } from '@/shared/lib/pdfShare'
 
 type Direction = 'rtl' | 'ltr'
 type Cell = string | number | null | undefined
@@ -91,11 +91,12 @@ export function buildCustomerPaymentReceiptHtml(input: CustomerPaymentReceiptInp
   })
 }
 
-export async function printCustomerPaymentReceipt(input: CustomerPaymentReceiptInput): Promise<boolean> {
+export async function printCustomerPaymentReceipt(input: CustomerPaymentReceiptInput, paperSize?: PaperSize): Promise<boolean> {
   return printHtml(
     buildCustomerPaymentReceiptHtml(input),
     `إيصال تحصيل - ${input.customerName}`,
-    input.dir ?? 'rtl'
+    input.dir ?? 'rtl',
+    paperSize
   )
 }
 
@@ -132,11 +133,12 @@ export function buildSupplierPaymentReceiptHtml(input: SupplierPaymentReceiptInp
   })
 }
 
-export async function printSupplierPaymentReceipt(input: SupplierPaymentReceiptInput): Promise<boolean> {
+export async function printSupplierPaymentReceipt(input: SupplierPaymentReceiptInput, paperSize?: PaperSize): Promise<boolean> {
   return printHtml(
     buildSupplierPaymentReceiptHtml(input),
     `إيصال دفع مورد - ${input.supplierName}`,
-    input.dir ?? 'rtl'
+    input.dir ?? 'rtl',
+    paperSize
   )
 }
 
@@ -170,8 +172,8 @@ export function buildExpenseVoucherHtml(input: ExpenseVoucherInput): string {
   })
 }
 
-export async function printExpenseVoucher(input: ExpenseVoucherInput): Promise<boolean> {
-  return printHtml(buildExpenseVoucherHtml(input), `قسيمة مصروف - ${input.category}`, input.dir ?? 'rtl')
+export async function printExpenseVoucher(input: ExpenseVoucherInput, paperSize?: PaperSize): Promise<boolean> {
+  return printHtml(buildExpenseVoucherHtml(input), `قسيمة مصروف - ${input.category}`, input.dir ?? 'rtl', paperSize)
 }
 
 export interface PayrollRegisterRow {
@@ -294,8 +296,8 @@ export function buildPayrollRegisterHtml(input: PayrollRegisterInput): string {
   })
 }
 
-export async function printPayrollRegister(input: PayrollRegisterInput): Promise<boolean> {
-  return printHtml(buildPayrollRegisterHtml(input), `مسير رواتب ${input.month}/${input.year}`, input.dir ?? 'rtl')
+export async function printPayrollRegister(input: PayrollRegisterInput, paperSize?: PaperSize): Promise<boolean> {
+  return printHtml(buildPayrollRegisterHtml(input), `مسير رواتب ${input.month}/${input.year}`, input.dir ?? 'rtl', paperSize)
 }
 
 export interface PrintableColumn {
@@ -358,6 +360,6 @@ export function buildGenericDocumentHtml(input: GenericDocumentInput): string {
   })
 }
 
-export async function printGenericDocument(input: GenericDocumentInput): Promise<boolean> {
-  return printHtml(buildGenericDocumentHtml(input), input.title, input.dir ?? 'rtl')
+export async function printGenericDocument(input: GenericDocumentInput, paperSize?: PaperSize): Promise<boolean> {
+  return printHtml(buildGenericDocumentHtml(input), input.title, input.dir ?? 'rtl', paperSize)
 }

@@ -17,6 +17,7 @@ import { useSettings } from '@/features/settings/useSettings'
 import { printExpenseVoucher, printGenericDocument } from '@/features/reporting/printableDocuments'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 
 const categories = [
   'إيجار',
@@ -74,18 +75,23 @@ export default function ExpensesTab({ showToast }: any) {
     if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
 
-  const handlePrintVoucher = (expense: any) => {
-    void printExpenseVoucher({
+  const handlePrintVoucher = async (expense: any) => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printExpenseVoucher({
       companyName,
       date: expense.date || '',
       category: expense.category || '-',
       amount: Number(expense.amount || 0),
       description: expense.description,
-    }).then(notifyPrintBlocked)
+    }, paperSize)
+    notifyPrintBlocked(printed)
   }
 
-  const handlePrintList = () => {
-    void printGenericDocument({
+  const handlePrintList = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printGenericDocument({
       companyName,
       title: 'سجل المصاريف التشغيلية',
       subtitle: from || to ? `من ${from || 'البداية'} إلى ${to || 'اليوم'}` : undefined,
@@ -103,7 +109,8 @@ export default function ExpensesTab({ showToast }: any) {
         formatMoney(Number(expense.amount || 0), { withCurrency: false }),
         expense.description || '-',
       ]),
-    }).then(notifyPrintBlocked)
+    }, paperSize)
+    notifyPrintBlocked(printed)
   }
 
   const hasActiveFilters = !!searchTerm.trim() || !!from || !!to
@@ -114,12 +121,15 @@ export default function ExpensesTab({ showToast }: any) {
   }
 
   // ── Bulk selection (print/delete the checked rows on this page) ─────────────
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
   const selection = useRowSelection(
     paginatedExpenses as Record<string, unknown>[],
     (expense) => String(expense.id)
   )
 
   const handleBulkPrint = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     const printed = await printGenericDocument({
       companyName,
       title: 'المصاريف المحددة',
@@ -137,7 +147,7 @@ export default function ExpensesTab({ showToast }: any) {
         formatMoney(Number(expense.amount || 0), { withCurrency: false }),
         String(expense.description || '-'),
       ]),
-    })
+    }, paperSize)
     if (printed) selection.clear()
     else notifyPrintBlocked(printed)
   }
@@ -468,6 +478,7 @@ export default function ExpensesTab({ showToast }: any) {
           ]}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

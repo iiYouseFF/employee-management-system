@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { MoneyText } from '@/shared/ui/MoneyText'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import WhatsAppShareButton from '@/shared/ui/WhatsAppShareButton'
 import { formatNumber, getTodayISO, toPiastres, fromPiastres } from '@/shared/lib/format'
 import { useSettings } from '@/features/settings/useSettings'
@@ -23,6 +24,7 @@ export default function PayrollSection({ showToast }: PayrollSectionProps) {
   const [month, setMonth] = useState(() => new Date().getMonth() + 1)
   const [sharingId, setSharingId] = useState<string | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const { data: rows = [], isLoading, isError, refetch } = useMonthlyPayroll(year, month)
   const { data: loans = [] } = useEmployeeLoans()
@@ -39,6 +41,8 @@ export default function PayrollSection({ showToast }: PayrollSectionProps) {
   )
 
   const handlePrintSlip = async (row: MonthlyPayrollRow) => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     const printed = await printSalarySlip({
       companyName,
       year,
@@ -57,7 +61,7 @@ export default function PayrollSection({ showToast }: PayrollSectionProps) {
       suggestedLoanDeduction: row.suggested_loan_deduction,
       activeLoanBalance: row.active_loan_balance,
       netSalary: row.net_salary,
-    })
+    }, paperSize)
     if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
 
@@ -91,8 +95,10 @@ export default function PayrollSection({ showToast }: PayrollSectionProps) {
     }
   }
 
-  const handlePrintRegister = () => {
-    void printPayrollRegister({
+  const handlePrintRegister = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printPayrollRegister({
       companyName,
       year,
       month,
@@ -110,9 +116,8 @@ export default function PayrollSection({ showToast }: PayrollSectionProps) {
         loanDeduction: Number(row.suggested_loan_deduction || 0),
         netSalary: Number(row.net_salary || 0),
       })),
-    }).then((printed) => {
-      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
-    })
+    }, paperSize)
+    if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
 
   const handleSettle = async () => {
@@ -276,6 +281,7 @@ export default function PayrollSection({ showToast }: PayrollSectionProps) {
           </table>
         </div>
       )}
+      {printSizePrompt}
     </div>
   )
 }

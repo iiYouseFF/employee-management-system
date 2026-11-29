@@ -11,6 +11,7 @@ import { formatNumber } from '@/shared/lib/format'
 import { LOW_STOCK_THRESHOLD } from '@/shared/lib/stockThresholds'
 import { DEFAULT_PRODUCT_UNIT, productUnitOptions, resolveProductUnit } from '@/shared/lib/productUnits'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import CategorySelect from '@/features/products/CategorySelect'
 import WhatsAppShareButton from '@/shared/ui/WhatsAppShareButton'
 import { printProductCatalog, shareProductCatalogWhatsApp } from '@/features/reporting/pdfGenerators'
@@ -173,13 +174,17 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
     setModalOpen(false)
   }
 
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
+
   const handlePrintCatalog = async () => {
     if (!filteredProducts || filteredProducts.length === 0) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     await printProductCatalog({
       products: filteredProducts,
       categoryFilter: selectedCategory,
       companyName: settings?.title || 'شركة توريد',
-    })
+    }, paperSize)
   }
 
   const handleShareWhatsApp = async () => {
@@ -648,6 +653,7 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
           onClose={() => setAnalyticsProduct(null)}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

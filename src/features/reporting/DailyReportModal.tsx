@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import WhatsAppShareButton from '@/shared/ui/WhatsAppShareButton'
 import { formatNumber, getTodayISO } from '@/shared/lib/format'
 import { useCashInvoices, useCreditInvoices, usePayments } from '@/features/sales/useInvoices'
@@ -16,6 +17,7 @@ interface DailyReportModalProps {
 export default function DailyReportModal({ onClose, showToast }: DailyReportModalProps) {
   const [date, setDate] = useState(() => getTodayISO())
   const [sharing, setSharing] = useState(false)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const { data: cashInvoices = [] } = useCashInvoices()
   const { data: creditInvoices = [] } = useCreditInvoices()
@@ -81,7 +83,9 @@ export default function DailyReportModal({ onClose, showToast }: DailyReportModa
   const companyName = settings?.title || 'المؤسسة المصرية لتوزيع المواد الغذائية'
 
   const handlePrint = async () => {
-    const printed = await printDailyReport({ date, companyName, ...summary })
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printDailyReport({ date, companyName, ...summary }, paperSize)
     if (!printed) {
       showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
       return
@@ -104,6 +108,7 @@ export default function DailyReportModal({ onClose, showToast }: DailyReportModa
   }
 
   return (
+    <>
     <Modal title="التقرير اليومي المختصر" onClose={onClose} size="default">
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
@@ -177,5 +182,7 @@ export default function DailyReportModal({ onClose, showToast }: DailyReportModa
         </div>
       </div>
     </Modal>
+    {printSizePrompt}
+    </>
   )
 }

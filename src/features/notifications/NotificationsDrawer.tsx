@@ -3,6 +3,7 @@ import { useNotifications, type OperationalAlert } from '@/hooks/useNotification
 import { fetchLowStockRows } from '@/features/reporting/lowStock'
 import { printLowStockReport } from '@/features/reporting/pdfGenerators'
 import { formatNumber } from '@/shared/lib/format'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import { LOW_STOCK_THRESHOLD } from '@/shared/lib/stockThresholds'
 
 export type NotificationTargetFilter = 'low_stock' | 'out_of_stock' | 'alerts' | 'all'
@@ -65,13 +66,16 @@ export default function NotificationsDrawer({
   } = useNotifications()
   const [printing, setPrinting] = useState(false)
   const [actionError, setActionError] = useState('')
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const handlePrintLowStock = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     setPrinting(true)
     setActionError('')
     try {
       const rows = await fetchLowStockRows()
-      const printed = await printLowStockReport({ rows, companyName })
+      const printed = await printLowStockReport({ rows, companyName }, paperSize)
       if (!printed) setActionError('يرجى السماح بالنوافذ المنبثقة للطباعة')
     } catch {
       setActionError('تعذر تجهيز قائمة النواقص. حاول مرة أخرى.')
@@ -327,6 +331,7 @@ export default function NotificationsDrawer({
           </p>
         </div>
       </aside>
+      {printSizePrompt}
     </div>
   )
 }

@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import { useInvoiceDetails, type InvoiceType } from '@/hooks/useInvoices'
 import { useSettings } from '@/features/settings/useSettings'
 import { printInvoice } from '@/features/reporting/pdfGenerators'
@@ -26,6 +27,7 @@ export default function PostSaveInvoicePrintPrompt({
   const printingRef = useRef(false)
   const [printError, setPrintError] = useState('')
   const [printing, setPrinting] = useState(false)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const companyName = settings?.title || 'شركة توريد'
   const dir: 'rtl' | 'ltr' =
@@ -33,11 +35,13 @@ export default function PostSaveInvoicePrintPrompt({
 
   const handlePrint = async () => {
     if (!canExportPrint || !details || printingRef.current) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     printingRef.current = true
     setPrinting(true)
     setPrintError('')
     try {
-      const printed = await printInvoice(buildInvoicePdfInput(details, companyName, dir))
+      const printed = await printInvoice(buildInvoicePdfInput(details, companyName, dir), paperSize)
       if (!printed) throw new Error('تعذر فتح نافذة الطباعة. تحقق من السماح بالنوافذ المنبثقة.')
       onClose()
     } catch (e) {
@@ -49,6 +53,7 @@ export default function PostSaveInvoicePrintPrompt({
   }
 
   return (
+    <>
     <Modal
       title="تم حفظ الفاتورة"
       subtitle={invoiceNo ? `الفاتورة رقم ${invoiceNo} تم حفظها بنجاح.` : 'تم حفظ الفاتورة بنجاح.'}
@@ -88,5 +93,7 @@ export default function PostSaveInvoicePrintPrompt({
         )}
       </div>
     </Modal>
+    {printSizePrompt}
+    </>
   )
 }

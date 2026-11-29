@@ -218,9 +218,36 @@ export async function sharePdfBlobViaWhatsApp({
   return { sharedViaNative: false }
 }
 
+async function waitForDocumentReady(win: Window): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    win.addEventListener('load', done, { once: true })
+    setTimeout(done, 800)
+  })
+
+  try {
+    if (win.document.fonts?.ready) {
+      await Promise.race([
+        win.document.fonts.ready,
+        new Promise((resolve) => setTimeout(resolve, 1800)),
+      ])
+    }
+  } catch {
+    // Continue to print even if font readiness check fails.
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 150))
+}
+
 /**
  * Print HTML content using the browser print dialog.
- * Uses an isolated print window so on-screen app layout is not affected.
+ * Uses an isolated print window so on-screen app layout is not affected,
+ * and falls back to a hidden iframe if pop-ups are blocked.
  */
 export async function printHtml(
   htmlContent: string,
@@ -229,9 +256,6 @@ export async function printHtml(
   paperSize?: PaperSize
 ): Promise<boolean> {
   const size = resolvePaperSize(paperSize)
-  const win = window.open('', '_blank', 'width=1100,height=800')
-  if (!win) return false
-
   const safeTitle = String(title)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -260,37 +284,47 @@ export async function printHtml(
 <body>${htmlContent}</body>
 </html>`
 
-  win.document.open()
-  win.document.write(html)
-  win.document.close()
+  const win = window.open('', '_blank', 'width=1100,height=800')
+  if (win) {
+    win.document.open()
+    win.document.write(html)
+    win.document.close()
 
-  await new Promise<void>((resolve) => {
-    let settled = false
-    const done = () => {
-      if (settled) return
-      settled = true
-      resolve()
+    await waitForDocumentReady(win)
+    win.focus()
+    win.onafterprint = () => {
+      try { win.close() } catch { /* ignore */ }
     }
-    win.addEventListener('load', done, { once: true })
-    setTimeout(done, 800)
-  })
-
-  try {
-    if (win.document.fonts?.ready) {
-      await Promise.race([
-        win.document.fonts.ready,
-        new Promise((resolve) => setTimeout(resolve, 1800)),
-      ])
-    }
-  } catch {
-    // Continue to print even if font readiness check fails.
+    win.print()
+    return true
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 150))
-  win.focus()
-  win.onafterprint = () => {
-    try { win.close() } catch { /* ignore */ }
+  // Fallback to a hidden iframe when pop-ups are blocked (common after async fetches).
+  const iframe = document.createElement('iframe')
+  iframe.setAttribute('aria-hidden', 'true')
+  iframe.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden;pointer-events:none;'
+  document.body.appendChild(iframe)
+
+  const iframeWin = iframe.contentWindow
+  const iframeDoc = iframe.contentDocument ?? iframeWin?.document
+  if (!iframeWin || !iframeDoc) {
+    iframe.remove()
+    return false
   }
-  win.print()
+
+  iframeDoc.open()
+  iframeDoc.write(html)
+  iframeDoc.close()
+
+  await waitForDocumentReady(iframeWin)
+  const cleanup = () => {
+    setTimeout(() => {
+      try { iframe.remove() } catch { /* ignore */ }
+    }, 300)
+  }
+  iframeWin.addEventListener('afterprint', cleanup, { once: true })
+  setTimeout(cleanup, 60_000)
+  iframeWin.focus()
+  iframeWin.print()
   return true
 }

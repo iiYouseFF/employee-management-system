@@ -7,6 +7,7 @@ import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import { useAuth } from '@/features/auth/useAuth'
 import { useSettings } from '@/features/settings/useSettings'
 import { printGenericDocument, printSupplierPaymentReceipt } from '@/features/reporting/printableDocuments'
@@ -97,8 +98,10 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
     if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
 
-  const handlePrintReceipt = (payment: (typeof payments)[number]) => {
-    void printSupplierPaymentReceipt({
+  const handlePrintReceipt = async (payment: (typeof payments)[number]) => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printSupplierPaymentReceipt({
       companyName,
       date: payment.payment_date || '',
       supplierName: supplierName(payment.supplier_id),
@@ -106,11 +109,14 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
       method: paymentMethodLabel(payment.method),
       reference: payment.reference,
       notes: payment.notes,
-    }).then(notifyPrintBlocked)
+    }, paperSize)
+    notifyPrintBlocked(printed)
   }
 
-  const handlePrintList = () => {
-    void printGenericDocument({
+  const handlePrintList = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
+    const printed = await printGenericDocument({
       companyName,
       title: 'سجل مدفوعات الموردين',
       subtitle: from || to ? `من ${from || 'البداية'} إلى ${to || 'اليوم'}` : undefined,
@@ -132,7 +138,8 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
         payment.reference || '-',
         payment.notes || '-',
       ]),
-    }).then(notifyPrintBlocked)
+    }, paperSize)
+    notifyPrintBlocked(printed)
   }
 
   const hasActiveFilters = !!searchTerm.trim() || !!from || !!to
@@ -184,9 +191,12 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
   }
 
   // ── Bulk selection (print/delete the checked rows on this page) ─────────────
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
   const selection = useRowSelection(paginated, (payment) => String(payment.id))
 
   const handleBulkPrint = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     const printed = await printGenericDocument({
       companyName,
       title: 'مدفوعات الموردين المحددة',
@@ -208,7 +218,7 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
         payment.reference || '-',
         payment.notes || '-',
       ]),
-    })
+    }, paperSize)
     if (printed) selection.clear()
     else notifyPrintBlocked(printed)
   }
@@ -430,6 +440,7 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
           ]}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

@@ -12,6 +12,7 @@ import { useProducts } from '@/features/products/useProducts'
 import { formatNumber, getTodayISO } from '@/shared/lib/format'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import Pagination from '@/shared/ui/Pagination'
 import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
@@ -438,15 +439,19 @@ export default function InventoryTab({
     [stock]
   )
 
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
+
   const handlePrintLowStock = useCallback(async () => {
     if (!lowStockReportRows.length) {
       showToast('لا توجد أصناف نواقص حالياً')
       return false
     }
-    const printed = await printLowStockReport({ rows: lowStockReportRows, companyName })
+    const paperSize = await promptForSize()
+    if (!paperSize) return false
+    const printed = await printLowStockReport({ rows: lowStockReportRows, companyName }, paperSize)
     if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
     return printed
-  }, [lowStockReportRows, companyName, showToast])
+  }, [lowStockReportRows, companyName, showToast, promptForSize])
 
   const handleShareLowStock = async () => {
     if (!lowStockReportRows.length) {
@@ -476,7 +481,9 @@ export default function InventoryTab({
       showToast('لا توجد أصناف نشطة لطباعة كشف الجرد')
       return false
     }
-    const printed = await printStockCountReport(stockCountInput)
+    const paperSize = await promptForSize()
+    if (!paperSize) return false
+    const printed = await printStockCountReport(stockCountInput, paperSize)
     if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
     return printed
   }
@@ -1571,6 +1578,7 @@ export default function InventoryTab({
           onClose={() => setAnalyticsRow(null)}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

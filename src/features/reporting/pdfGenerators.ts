@@ -1,4 +1,4 @@
-import { generatePdfFromHtml, printHtml, sharePdfBlobViaWhatsApp } from '@/shared/lib/pdfShare'
+import { generatePdfFromHtml, printHtml, sharePdfBlobViaWhatsApp, type PaperSize } from '@/shared/lib/pdfShare'
 import { formatNumber } from '@/shared/lib/format'
 import type { StatementRow } from '@/features/statements/useStatements'
 import type { Product } from '@/features/products/useProducts'
@@ -431,8 +431,8 @@ export async function shareCustomerStatementWhatsApp(input: CustomerStatementPdf
   return sharePdfBlobViaWhatsApp({ blob, filename, recipientPhone: input.customer.phone, message })
 }
 
-export async function printCustomerStatement(input: CustomerStatementPdfInput) {
-  return printHtml(buildCustomerStatementHtml(input), `كشف حساب ${input.customer.name}`)
+export async function printCustomerStatement(input: CustomerStatementPdfInput, paperSize?: PaperSize) {
+  return printHtml(buildCustomerStatementHtml(input), `كشف حساب ${input.customer.name}`, 'rtl', paperSize)
 }
 
 export interface SupplierStatementPdfInput {
@@ -525,8 +525,8 @@ export async function shareSupplierStatementWhatsApp(input: SupplierStatementPdf
   return sharePdfBlobViaWhatsApp({ blob, filename, recipientPhone: input.supplier.phone, message })
 }
 
-export async function printSupplierStatement(input: SupplierStatementPdfInput) {
-  return printHtml(buildSupplierStatementHtml(input), `كشف حساب ${input.supplier.name}`)
+export async function printSupplierStatement(input: SupplierStatementPdfInput, paperSize?: PaperSize) {
+  return printHtml(buildSupplierStatementHtml(input), `كشف حساب ${input.supplier.name}`, 'rtl', paperSize)
 }
 
 export interface ProductCatalogPdfInput {
@@ -631,8 +631,8 @@ export async function shareProductCatalogWhatsApp(input: ProductCatalogPdfInput)
   return sharePdfBlobViaWhatsApp({ blob, filename, message })
 }
 
-export async function printProductCatalog(input: ProductCatalogPdfInput) {
-  return printHtml(buildProductCatalogHtml(input), 'قائمة الأسعار')
+export async function printProductCatalog(input: ProductCatalogPdfInput, paperSize?: PaperSize) {
+  return printHtml(buildProductCatalogHtml(input), 'قائمة الأسعار', 'rtl', paperSize)
 }
 
 export interface GeneralReportPdfInput {
@@ -669,8 +669,8 @@ export async function shareGeneralReportWhatsApp(input: GeneralReportPdfInput) {
   return sharePdfBlobViaWhatsApp({ blob, filename, message })
 }
 
-export async function printGeneralReport(input: GeneralReportPdfInput) {
-  return printHtml(buildGeneralReportHtml(input), input.report.title || 'تقرير')
+export async function printGeneralReport(input: GeneralReportPdfInput, paperSize?: PaperSize) {
+  return printHtml(buildGeneralReportHtml(input), input.report.title || 'تقرير', 'rtl', paperSize)
 }
 
 // ─── Low-stock ("نواقص") purchase list ───────────────────────────────────────
@@ -768,8 +768,8 @@ export function buildLowStockReportHtml({
   })
 }
 
-export async function printLowStockReport(input: LowStockReportPdfInput) {
-  return printHtml(buildLowStockReportHtml(input), 'نواقص المخزون')
+export async function printLowStockReport(input: LowStockReportPdfInput, paperSize?: PaperSize) {
+  return printHtml(buildLowStockReportHtml(input), 'نواقص المخزون', 'rtl', paperSize)
 }
 
 export async function shareLowStockWhatsApp(input: LowStockReportPdfInput) {
@@ -1000,8 +1000,8 @@ export async function shareInvoiceWhatsApp(input: InvoicePdfInput) {
   })
 }
 
-export async function printInvoice(input: InvoicePdfInput) {
-  return printHtml(buildInvoicePdfHtml(input), `فاتورة ${input.invoice_no}`, input.dir ?? 'rtl')
+export async function printInvoice(input: InvoicePdfInput, paperSize?: PaperSize) {
+  return printHtml(buildInvoicePdfHtml(input), `فاتورة ${input.invoice_no}`, input.dir ?? 'rtl', paperSize)
 }
 
 export interface DailyReportRepRow {
@@ -1138,8 +1138,8 @@ export function buildDailyReportHtml(input: DailyReportInput): string {
   })
 }
 
-export async function printDailyReport(input: DailyReportInput) {
-  return printHtml(buildDailyReportHtml(input), `التقرير اليومي - ${input.date}`, input.dir ?? 'rtl')
+export async function printDailyReport(input: DailyReportInput, paperSize?: PaperSize) {
+  return printHtml(buildDailyReportHtml(input), `التقرير اليومي - ${input.date}`, input.dir ?? 'rtl', paperSize)
 }
 
 export async function shareDailyReportWhatsApp(input: DailyReportInput) {
@@ -1270,11 +1270,12 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
   })
 }
 
-export async function printSalarySlip(input: SalarySlipPdfInput) {
+export async function printSalarySlip(input: SalarySlipPdfInput, paperSize?: PaperSize) {
   return printHtml(
     buildSalarySlipHtml(input),
     `قسيمة راتب - ${input.employeeName} (${input.month}/${input.year})`,
-    input.dir ?? 'rtl'
+    input.dir ?? 'rtl',
+    paperSize
   )
 }
 
@@ -1461,11 +1462,12 @@ export function buildStockCountReportHtml({
   })
 }
 
-export async function printStockCountReport(input: StockCountReportInput) {
+export async function printStockCountReport(input: StockCountReportInput, paperSize?: PaperSize) {
   return printHtml(
     buildStockCountReportHtml(input),
     input.dir === 'ltr' ? 'Physical Stock Count Sheet' : 'كشف جرد المخزن الفعلي',
-    input.dir ?? 'rtl'
+    input.dir ?? 'rtl',
+    paperSize
   )
 }
 

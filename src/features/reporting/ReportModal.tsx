@@ -8,6 +8,7 @@ import {
 import { useSettings } from '@/features/settings/useSettings'
 import { useReps } from '@/features/reps/useReps'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import SearchableSelect from '@/shared/ui/SearchableSelect'
 import { toSearchableOptions } from '@/shared/ui/searchableSelectUtils'
 import WhatsAppShareButton from '@/shared/ui/WhatsAppShareButton'
@@ -55,6 +56,7 @@ export default function ReportModal({
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [sharing, setSharing] = useState(false)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const toggleSection = (key: string) => {
     setSections((prev) =>
@@ -85,7 +87,9 @@ export default function ReportModal({
     }
 
     if (action === 'print') {
-      const printed = await printReport(report, company)
+      const paperSize = await promptForSize()
+      if (!paperSize) return
+      const printed = await printReport(report, company, paperSize)
       if (!printed) {
         showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
         return
@@ -132,6 +136,7 @@ export default function ReportModal({
   }
 
   return (
+    <>
     <Modal
       title="طباعة وتصدير التقارير المالية"
       onClose={onClose}
@@ -245,5 +250,7 @@ export default function ReportModal({
         </p>
       </div>
     </Modal>
+    {printSizePrompt}
+    </>
   )
 }

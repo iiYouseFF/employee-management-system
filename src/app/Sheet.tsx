@@ -26,7 +26,7 @@ import AuditLogsTab from '@/features/audit/AuditLogsTab'
 import NotificationsDrawer, { type NotificationTargetFilter } from '@/features/notifications/NotificationsDrawer'
 import { useNotifications } from '@/hooks/useNotifications'
 import Toast from '@/shared/ui/Toast'
-import PaperSizeSelect from '@/shared/ui/PaperSizeSelect'
+// PaperSizeSelect removed – paper size is now prompted on each print action
 import ReportModal from '@/features/reporting/ReportModal'
 import DailyReportModal from '@/features/reporting/DailyReportModal'
 import HrPayrollTab from '@/features/hr/HrPayrollTab'
@@ -326,7 +326,7 @@ export default function Sheet() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              {canExportPrint && <PaperSizeSelect />}
+              {/* Paper size is now prompted on each print action */}
               {isManager && (
                 <div className="hidden lg:flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 backdrop-blur-sm">
                   <span className="text-xs font-semibold text-white/90">المندوب:</span>

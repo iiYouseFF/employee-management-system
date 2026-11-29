@@ -1,5 +1,5 @@
 import { formatMoney, formatNumber } from '@/shared/lib/format'
-import { printHtml, PRINT_PAGE_BREAK_CSS } from '@/shared/lib/pdfShare'
+import { printHtml, PRINT_PAGE_BREAK_CSS, type PaperSize } from '@/shared/lib/pdfShare'
 import { buildUnifiedReportTemplate } from '@/features/reporting/pdfGenerators'
 import {
   fetchSupplierPurchaseLines,
@@ -99,11 +99,12 @@ export function buildSupplierPurchaseHtml(input: SupplierPurchasePrintInput): st
   })
 }
 
-export async function printSupplierPurchase(input: SupplierPurchasePrintInput): Promise<boolean> {
+export async function printSupplierPurchase(input: SupplierPurchasePrintInput, paperSize?: PaperSize): Promise<boolean> {
   return printHtml(
     buildSupplierPurchaseHtml(input),
     `فاتورة مشتريات - ${input.supplierName}`,
-    input.dir ?? 'rtl'
+    input.dir ?? 'rtl',
+    paperSize
   )
 }
 
@@ -129,11 +130,13 @@ export async function printSupplierPurchasesBatch({
   companyName,
   dir,
   title = 'فواتير المشتريات المحددة',
+  paperSize,
 }: {
   purchases: SupplierPurchaseRef[]
   companyName: string
   dir: Direction
   title?: string
+  paperSize?: PaperSize
 }): Promise<SupplierPurchasePrintResult> {
   const loaded = await Promise.all(purchases.map(async (purchase) => {
     try {
@@ -151,6 +154,6 @@ export async function printSupplierPurchasesBatch({
     .map((entry) => `<section class="pdf-print-page">${buildSupplierPurchaseHtml({ ...entry, companyName, dir })}</section>`)
     .join('')}<style>${PRINT_PAGE_BREAK_CSS}</style>`
 
-  const printed = await printHtml(html, title, dir)
+  const printed = await printHtml(html, title, dir, paperSize)
   return { printed, loaded: documents.length, failed }
 }

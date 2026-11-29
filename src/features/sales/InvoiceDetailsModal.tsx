@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import { formatNumber } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import { useInvoiceDetails, type InvoiceDetails, type InvoiceType } from '@/hooks/useInvoices'
@@ -61,6 +62,7 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
   const { data: settings } = useSettings()
   const [busy, setBusy] = useState<BusyAction>(null)
   const [actionError, setActionError] = useState('')
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
   const { can } = useAuth()
   const canExportPrint = can('export_print')
 
@@ -125,12 +127,18 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
   const runAction = async (action: Exclude<BusyAction, null>) => {
     if (!details || !pdfInput || busy) return
     setActionError('')
+    let paperSize: 'a4' | 'a5' | undefined
+    if (action === 'print') {
+      const chosen = await promptForSize()
+      if (!chosen) return
+      paperSize = chosen
+    }
     setBusy(action)
     try {
       if (action === 'whatsapp') {
         await shareInvoiceWhatsApp(pdfInput)
       } else if (action === 'print') {
-        const printed = await printInvoice(pdfInput)
+        const printed = await printInvoice(pdfInput, paperSize)
         if (!printed) throw new Error('تعذر فتح نافذة الطباعة. تحقق من السماح بالنوافذ المنبثقة.')
       } else {
         exportCsv(details)
@@ -143,6 +151,7 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
   }
 
   return (
+    <>
     <Modal
       title={headerTitle}
       onClose={onClose}
@@ -341,6 +350,8 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
         </div>
       )}
     </Modal>
+    {printSizePrompt}
+    </>
   )
 }
 

@@ -17,6 +17,7 @@ import {
 } from '@/features/reporting/supplierPurchasePrint'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import {
   fetchSupplierPurchaseLines,
   useDeleteSupplierPurchase,
@@ -122,7 +123,11 @@ export default function SupplierPurchasesTab({ showToast, createSignal, onSignal
     total: Number(purchase.total_amount || 0),
   })
 
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
+
   const handlePrintList = async () => {
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     const printed = await printGenericDocument({
       companyName,
       title: 'مشتريات الموردين',
@@ -146,16 +151,18 @@ export default function SupplierPurchasesTab({ showToast, createSignal, onSignal
         purchase.notes || '-',
       ]),
       dir,
-    })
+    }, paperSize)
     if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
   }
 
   const handlePrintPurchase = async (purchase: SupplierPurchase) => {
     if (printingId) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     setPrintingId(purchase.id)
     try {
       const lines = await fetchSupplierPurchaseLines(purchase.id)
-      const printed = await printSupplierPurchase({ ...toPrintRef(purchase), companyName, lines, dir })
+      const printed = await printSupplierPurchase({ ...toPrintRef(purchase), companyName, lines, dir }, paperSize)
       if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
     } catch (err) {
       showToast(`تعذر طباعة فاتورة المشتريات: ${(err as Error)?.message || 'خطأ غير معروف'}`)
@@ -166,12 +173,15 @@ export default function SupplierPurchasesTab({ showToast, createSignal, onSignal
 
   const handleBulkPrint = async () => {
     if (bulkPrinting) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     setBulkPrinting(true)
     try {
       const result = await printSupplierPurchasesBatch({
         purchases: selection.selectedRows.map(toPrintRef),
         companyName,
         dir,
+        paperSize,
       })
       if (result.printed && result.failed === 0) selection.clear()
       if (!result.printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
@@ -430,6 +440,7 @@ export default function SupplierPurchasesTab({ showToast, createSignal, onSignal
           onClose={() => setDetailsPurchase(null)}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

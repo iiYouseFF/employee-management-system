@@ -23,6 +23,7 @@ import { generatePdfFromHtml, sharePdfBlobViaWhatsApp } from '@/shared/lib/pdfSh
 import { useAuth } from '@/features/auth/useAuth'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import { useDeleteCreditInvoiceWithStock } from '@/features/inventory/useInventory'
 
@@ -240,10 +241,13 @@ export default function OverdueInvoicesTab({ repFilter, reps, showToast }: Overd
   // ── Bulk selection (print/delete the checked rows on this page) ─────────────
   const canSelect = canExportPrint || !isReadOnly
   const [bulkPrinting, setBulkPrinting] = useState(false)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
   const selection = useRowSelection(visibleRows, (row) => row.invoice_id)
 
   const handleBulkPrint = async () => {
     if (bulkPrinting) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     setBulkPrinting(true)
     try {
       const result = await printInvoicesBatch({
@@ -254,6 +258,7 @@ export default function OverdueInvoicesTab({ repFilter, reps, showToast }: Overd
         companyName: settings?.title || t(lang, 'نظام المبيعات', 'Sales system'),
         dir: lang === 'ar' ? 'rtl' : 'ltr',
         title: t(lang, 'الفواتير غير المسددة المحددة', 'Selected unpaid invoices'),
+        paperSize,
       })
       if (result.printed && result.failed === 0) selection.clear()
       if (!result.printed) {
@@ -529,6 +534,7 @@ export default function OverdueInvoicesTab({ repFilter, reps, showToast }: Overd
           onClose={() => setSelectedId(null)}
         />
       )}
+      {printSizePrompt}
     </div>
   )
 }

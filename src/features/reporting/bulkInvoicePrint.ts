@@ -1,5 +1,5 @@
 import { buildInvoicePdfHtml } from '@/features/reporting/pdfGenerators'
-import { printHtml, PRINT_PAGE_BREAK_CSS } from '@/shared/lib/pdfShare'
+import { printHtml, PRINT_PAGE_BREAK_CSS, type PaperSize } from '@/shared/lib/pdfShare'
 import { buildInvoicePdfInput } from '@/features/sales/invoicePdfInput'
 import { fetchInvoiceDetails, type InvoiceDetails, type InvoiceType } from '@/features/sales/useInvoices'
 
@@ -24,11 +24,13 @@ export async function printInvoicesBatch({
   companyName,
   dir,
   title = 'الفواتير المحددة',
+  paperSize,
 }: {
   invoices: BulkInvoiceRef[]
   companyName: string
   dir: 'rtl' | 'ltr'
   title?: string
+  paperSize?: PaperSize
 }): Promise<BulkInvoicePrintResult> {
   const loaded = await Promise.all(invoices.map(async ({ id, type }) => {
     try {
@@ -46,6 +48,6 @@ export async function printInvoicesBatch({
     .map((details) => `<section class="pdf-print-page">${buildInvoicePdfHtml(buildInvoicePdfInput(details, companyName, dir))}</section>`)
     .join('')}<style>${PRINT_PAGE_BREAK_CSS}</style>`
 
-  const printed = await printHtml(html, title, dir)
+  const printed = await printHtml(html, title, dir, paperSize)
   return { printed, loaded: documents.length, failed }
 }

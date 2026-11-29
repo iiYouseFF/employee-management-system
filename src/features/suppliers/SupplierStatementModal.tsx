@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import Modal from '@/shared/ui/Modal'
+import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import StatementTable from '@/features/statements/StatementTable'
 import WhatsAppShareButton from '@/shared/ui/WhatsAppShareButton'
 import StatementReferenceModal from '@/features/statements/StatementReferenceModal'
@@ -27,6 +28,7 @@ export default function SupplierStatementModal({
   const [toDate, setToDate] = useState<string>('')
   const [sharing, setSharing] = useState<boolean>(false)
   const [selectedRef, setSelectedRef] = useState<StatementRow | null>(null)
+  const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const { data: settings } = useSettings()
 
@@ -38,13 +40,15 @@ export default function SupplierStatementModal({
 
   const handlePrint = async () => {
     if (!statementRows || statementRows.length === 0) return
+    const paperSize = await promptForSize()
+    if (!paperSize) return
     await printSupplierStatement({
       supplier,
       statementRows,
       companyName: settings?.title || 'شركة توريد',
       fromDate: fromDate || undefined,
       toDate: toDate || undefined,
-    })
+    }, paperSize)
   }
 
   const handleShareWhatsApp = async () => {
@@ -94,6 +98,7 @@ export default function SupplierStatementModal({
   }
 
   return (
+    <>
     <Modal
       onClose={onClose}
       title={`كشف حساب تراكمي تفصيلي: ${supplier.name}`}
@@ -180,5 +185,7 @@ export default function SupplierStatementModal({
       </div>
       {selectedRef && <StatementReferenceModal row={selectedRef} onClose={() => setSelectedRef(null)} />}
     </Modal>
+    {printSizePrompt}
+    </>
   )
 }
