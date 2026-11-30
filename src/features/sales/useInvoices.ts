@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/shared/lib/supabase'
 import { getTenantId } from '@/shared/lib/tenant'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
+import { parseMoneyInput, type NumericInput } from '@/shared/lib/format'
 
 
 export function useCustomers(repFilter?: string) {
@@ -27,7 +28,7 @@ export function useCustomers(repFilter?: string) {
 export function useUpsertCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ name, phone, representative_id, representative_name }: { name: string, phone?: string, representative_id?: string | null, representative_name?: string | null }) => {
+    mutationFn: async ({ name, phone, representative_id, representative_name, opening_balance }: { name: string, phone?: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput }) => {
       const tenantId = await getTenantId()
       const { data, error } = await supabase
         .from('customers')
@@ -36,6 +37,7 @@ export function useUpsertCustomer() {
           phone: phone || '',
           representative_id: representative_id || null,
           representative_name: representative_name || null,
+          opening_balance: parseMoneyInput(opening_balance),
           owner_id: tenantId,
         })
         .select()
@@ -47,6 +49,7 @@ export function useUpsertCustomer() {
       queryClient.invalidateQueries({ queryKey: ['customers'] })
       queryClient.invalidateQueries({ queryKey: ['unpaid-credit-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['invoice-details'] })
+      queryClient.invalidateQueries({ queryKey: ['customer_statement'] })
     },
   })
 }
@@ -54,7 +57,7 @@ export function useUpsertCustomer() {
 export function useUpdateCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ id, name, phone, representative_id, representative_name }: { id: string, name: string, phone: string, representative_id?: string | null, representative_name?: string | null }) => {
+    mutationFn: async ({ id, name, phone, representative_id, representative_name, opening_balance }: { id: string, name: string, phone: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput }) => {
       const trimmedPhone = String(phone || '').trim()
       if (!trimmedPhone) throw new Error('رقم هاتف العميل مطلوب')
       const { data, error } = await supabase
@@ -64,6 +67,7 @@ export function useUpdateCustomer() {
           phone: trimmedPhone,
           representative_id: representative_id || null,
           representative_name: representative_name || null,
+          opening_balance: parseMoneyInput(opening_balance),
         })
         .eq('id', id)
         .select()
@@ -75,6 +79,7 @@ export function useUpdateCustomer() {
       queryClient.invalidateQueries({ queryKey: ['customers'] })
       queryClient.invalidateQueries({ queryKey: ['unpaid-credit-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['invoice-details'] })
+      queryClient.invalidateQueries({ queryKey: ['customer_statement'] })
     },
   })
 }
@@ -93,6 +98,7 @@ export function useDeleteCustomer() {
       queryClient.invalidateQueries({ queryKey: ['customers'] })
       queryClient.invalidateQueries({ queryKey: ['unpaid-credit-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['invoice-details'] })
+      queryClient.invalidateQueries({ queryKey: ['customer_statement'] })
     },
   })
 }

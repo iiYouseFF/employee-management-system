@@ -44,8 +44,16 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false 
     return customer.representative_name || '-'
   }
 
-  const openNew = () => setEditing({ name: '', phone: '', representative_id: '' })
-  const openEdit = (customer: any) => setEditing({ id: customer.id, name: customer.name, phone: customer.phone || '', representative_id: customer.representative_id || '' })
+  const dialablePhone = (phone: string | null | undefined): string | null => {
+    if (!phone) return null
+    const value = phone.trim()
+    if (!/^[+]?[\d\s()-]+$/.test(value)) return null
+    if (value.replace(/\D/g, '').length < 7) return null
+    return `tel:${value.replace(/[^\d+]/g, '')}`
+  }
+
+  const openNew = () => setEditing({ name: '', phone: '', representative_id: '', opening_balance: 0 })
+  const openEdit = (customer: any) => setEditing({ id: customer.id, name: customer.name, phone: customer.phone || '', representative_id: customer.representative_id || '', opening_balance: customer.opening_balance ?? 0 })
 
   const handleSubmit = async (values: Record<string, any>) => {
     const payload = {
@@ -53,6 +61,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false 
       phone: String(values.phone || '').trim() || null,
       representative_id: values.representative_id || null,
       representative_name: reps.find((r: any) => r.id === values.representative_id)?.name || null,
+      opening_balance: values.opening_balance,
     }
     try {
       if (editing?.id) { await updateCustomer.mutateAsync({ id: editing.id, ...payload } as any); showToast('تم تحديث بيانات العميل بنجاح') }
@@ -90,23 +99,32 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false 
         error={error ? 'تعذر تحميل العملاء' : null}
         hasData={paginatedCustomers.length > 0}
         empty={searchTerm ? 'لا توجد نتائج تطابق البحث.' : 'لا يوجد عملاء حالياً.'}
-        cards={paginatedCustomers.map((c: any) => (
-          <MobileCard key={c.id}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="font-bold text-slate-900 truncate">{c.name}</div>
-                <div className="text-xs text-slate-600 font-num font-semibold mt-0.5" dir="ltr">{c.phone || '-'}</div>
+        cards={paginatedCustomers.map((c: any) => {
+          const phoneHref = dialablePhone(c.phone)
+          return (
+            <MobileCard key={c.id}>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-bold text-slate-900 truncate">{c.name}</div>
+                  <div className="text-xs text-slate-600 font-num font-semibold mt-0.5" dir="ltr">
+                    {phoneHref ? (
+                      <a href={phoneHref} aria-label={`اتصال بـ ${c.name} على الرقم ${c.phone}`} className="underline decoration-dotted underline-offset-2 hover:text-primary-700">{c.phone}</a>
+                    ) : (
+                      c.phone || '-'
+                    )}
+                  </div>
+                </div>
+                <span className="app-pill app-pill-neutral shrink-0">{repName(c)}</span>
               </div>
-              <span className="app-pill app-pill-neutral shrink-0">{repName(c)}</span>
-            </div>
-            <MobileCardRow label="الرصيد الافتتاحي" value={<span className="num font-bold">{formatMoney(c.opening_balance || 0)}</span>} />
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button type="button" onClick={() => setStatementCustomer(c)} className="app-btn app-btn-secondary app-btn-sm flex-1">كشف الحساب</button>
-              {!isReadOnly && <button type="button" onClick={() => openEdit(c)} className="app-btn app-btn-ghost app-btn-sm flex-1">تعديل</button>}
-              {!isReadOnly && <button type="button" onClick={() => handleDelete(c)} className="app-btn app-btn-danger app-btn-sm">حذف</button>}
-            </div>
-          </MobileCard>
-        ))}
+              <MobileCardRow label="الرصيد الافتتاحي" value={<span className="num font-bold">{formatMoney(c.opening_balance || 0)}</span>} />
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button type="button" onClick={() => setStatementCustomer(c)} className="app-btn app-btn-secondary app-btn-sm flex-1">كشف الحساب</button>
+                {!isReadOnly && <button type="button" onClick={() => openEdit(c)} className="app-btn app-btn-ghost app-btn-sm flex-1">تعديل</button>}
+                {!isReadOnly && <button type="button" onClick={() => handleDelete(c)} className="app-btn app-btn-danger app-btn-sm">حذف</button>}
+              </div>
+            </MobileCard>
+          )
+        })}
         table={(
           <div className="app-card overflow-hidden">
             <div className="overflow-x-auto">
@@ -149,7 +167,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false 
       {editing && !isReadOnly && (
         <FormModal
           title={editing.id ? 'تعديل بيانات عميل' : 'إضافة عميل جديد'}
-          subtitle={editing.id ? 'تحديث الاسم أو رقم الهاتف أو المندوب المسؤول.' : 'أدخل بيانات العميل الأساسية وسيتم ربطه بالمندوب المختار.'}
+          subtitle={editing.id ? 'تحديث الاسم أو رقم الهاتف أو الرصيد الافتتاحي أو المندوب المسؤول.' : 'أدخل بيانات العميل الأساسية، بما في ذلك الرصيد الافتتاحي المنقول من النظام السابق.'}
           submitLabel={editing.id ? 'حفظ التعديلات' : 'إضافة العميل'}
           initialValues={editing}
           onClose={() => setEditing(null)}
@@ -157,6 +175,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false 
           fields={[
             { name: 'name', label: 'اسم العميل', required: true, placeholder: 'مثال: محل الأمل للتجارة' },
             { name: 'phone', label: 'رقم الهاتف', required: true, dir: 'ltr', placeholder: '01xxxxxxxxx' },
+            { name: 'opening_balance', label: 'الرصيد الافتتاحي (ج.م)', type: 'number', step: '0.01', placeholder: '0.00' },
             { name: 'representative_id', label: 'المندوب المسؤول', type: 'searchable', placeholder: 'اختر المندوب المسؤول عن العميل', searchPlaceholder: 'ابحث عن مندوب...', options: reps.map((r: any) => ({ value: r.id, label: r.name })) },
           ]}
         />

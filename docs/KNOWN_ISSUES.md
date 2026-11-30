@@ -3,10 +3,11 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0041_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0046_…` or later, never edit applied files)
 
-**Status (2026-11-28):** migrations through `0040_purchase_returns_hardening` are applied on the
-remote project. The local `0038_hr_attendance_loans_payroll.sql` is still pending and untouched.
+**Status (2026-11-30):** migrations through `0045_seed_customers` are applied on the
+remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now
+recorded as applied in remote migration history (see `0043`), so its backfill must not be run.
 `0039` added manager-only supplier purchase returns with stock movements, ledger/KPI/cashflow
 integration and fixed the `kpi_summary()` expense-date defect below.
 `0037` added the notifications table/RLS, live operational-alerts RPC, rep-activity
@@ -17,12 +18,95 @@ trigger behavior; `0033` fixed sales-rep visibility of invoice lines for assigne
 `0034` added the granular per-rep permission flags, RLS guards and helper RPCs; `0035` hardened
 that implementation (statement isolation, ACLs, reference validation and `search_path`);
 `0036` closed the legacy stock RPC bypass. `0040` hardened the supplier-return functions, ledger view and
-statement ACLs (details below). The next free remote number is `0041` (pending local `0038` still exists).
+statement ACLs (details below). `0041` added invoice-line units. `0042` performed the one-way production
+data reset described below. `0043` fixed the expenses audit trigger and repaired the `0038` history
+entry. `0044` re-applied the products catalog import after the reset, and `0045` seeded the customers
+from `seed/customers_clean.xlsx` (see below). The next free remote number is `0046`.
 
 **Migration filename note:** both applied migrations use the `0031_` prefix locally
 (`0031_unpaid_overdue_invoices.sql` and `0031_product_customer_breakdown_fix.sql`); the remote
 tracks them under distinct timestamp versions. They are applied files and must not be renamed;
-use `0041_` or later for the next remote migration, or apply the pending local `0038` first.
+use `0046_` or later for the next remote migration. Never force-apply the local `0038` file after
+the `0042` reset; its history row now records it as applied. The products import file also uses
+the `0042_` prefix; see the duplicate-version hazard below.
+
+### Production data reset (`0042`, applied 2026-11-29)
+
+One-way data fix requested before real-life use. Kept untouched: `auth.users`, `user_roles`, `reps`,
+`app_settings`, `suppliers`, `supplier_purchases`, `supplier_payments`. Deleted: every other business
+row and all logs (`audit_logs`, `notifications`). Per explicit instruction, `supplier_purchase_lines`
+were deleted while the purchase/payment headers survive — item-level detail of old purchases is gone,
+but supplier balances are preserved. No schema changes were made, so generated types are unchanged.
+There is no SQL rollback; recovery requires an external backup/PITR. A pre-reset row-count/MD5
+fingerprint was saved locally before applying (verification only, not restorable).
+
+Review follow-ups from `0042`:
+- ~~The `expenses` audit-trigger defect remains open.~~ **Resolved by `0043`** — the reset succeeded
+  because `expenses` was empty, but a later re-run would have failed on `OLD.title`. Verified with a
+  rolled-back INSERT/UPDATE/DELETE test after the fix.
+- ~~Do not apply the pending local `0038`.~~ **History repaired by `0043`**: a row
+  (`version = 20261127150000`, `name = 0038_hr_attendance_loans_payroll`) was inserted into
+  `supabase_migrations.schema_migrations` without running the backfill, so the retained reps (4 rows)
+  do not re-seed employees. The local file still exists; force-applying it would undo the HR reset.
+- Retained `supplier_purchases` headers have no line detail; treat their totals as immutable unless
+  line items are re-entered, since later edits recalculate totals from new lines.
+
+### Expenses audit trigger fix & history repair (`0043`, applied 2026-11-29)
+
+Recreated `public.fn_audit_log_trigger()` with the three `expenses` branches using `description`
+instead of the non-existent `title` column; no signature, grant or other behavior changed. Also
+inserted a `0038_hr_attendance_loans_payroll` row into `supabase_migrations.schema_migrations`
+(`version = 20261127150000`, `created_by = migration-repair`) so the pending local file is recorded
+as applied without executing its employee backfill. The `0038` HR tables/objects were already
+present remotely (confirmed by `0042` successfully deleting from them), so recording the version
+does not skip any missing schema. Supplier rows and balances were not modified. No schema change,
+so generated types remain unchanged.
+
+### Products catalog import (`0042`/`0044`, applied 2026-11-29)
+
+Imported `seed/products_import.xlsx` (sheet `products`, 883 data rows) for manager
+`yousefamr.dev@gmail.com` (`3a80520e-8243-4ac5-90dd-b21d7d067d48`) after the `0042` reset had
+already emptied `products` and `product_categories`. Both inserts use idempotent guards on
+`(owner_id, sku)` and `(owner_id, name)`; there is no schema or RLS change, so generated types are
+unchanged. Live verification: 883 products, 883 distinct SKUs, 38 categories, 3 uncategorized rows,
+and all prices `0.00` (confirmed intentional — selling prices can be filled in the UI later).
+Three source rows have very short Arabic names (`عص`, `ط`, `س`) with clarifying English names and
+were left exactly as in the source sheet. There is no DB-level unique constraint on
+`products(owner_id, sku)`, so the guards protect sequential re-runs but not concurrent ones; add
+one in a future migration if duplicate SKUs become a real risk.
+
+**Duplicate-version hazard:** the applied local file `0042_import_products_catalog.sql` shares its
+version prefix with `0042_production_data_reset.sql`. Remote history applied them under distinct
+timestamps in the safe order (reset → `0043` → import → `0044`), but a fresh replay ordered by
+filename would run the import before the reset and lose the catalog. `0044_replay_safe_products_import.sql`
+re-applies the same idempotent import after the reset, so replayed environments end with the same
+883 products and 38 categories. Neither applied file was edited or renamed.
+
+Rollback: `seed/rollback_0042_import_products.sql` deletes the imported SKUs and category names in
+one transaction; do not run it after creating new products or categories with those same values.
+
+### Customers import (`0045`, applied 2026-11-30)
+
+Seeded `public.customers` with the 163 unique names from `seed/customers_clean.xlsx`
+(sheet `customers_import`) for manager `yousefamr.dev@gmail.com`
+(`3a80520e-8243-4ac5-90dd-b21d7d067d48`). The source has no phone numbers, balances or sales reps,
+so all rows use the documented placeholder phone `غير متوفر`, `opening_balance = 0.00`, and NULL
+`representative_id` / `representative_name`. The migration is idempotent via the existing
+`(owner_id, name)` unique key; no schema, RLS or function changes were made, so generated types are
+unchanged. Live verification: 163 rows, 163 distinct names, 163 placeholder phones, 0 non-zero
+balances, 0 assigned reps, 0 rows for other owners, and an MD5 of the sorted name set matching the
+source exactly (`d75280e2d7615cb904923d5f04ccf156`). Re-running the migration body inserted 0 rows
+and left the count at 163.
+
+The `غير متوفر` phone is the placeholder explicitly specified by the workbook's README; it differs
+from the UI/legacy fallback `غير مسجل` and should be replaced with real numbers in the customers UI.
+No DB-level check enforces either wording — only a non-blank phone (`0022`).
+
+Rollback: `seed/rollback_0045_seed_customers.sql` deletes those exact names for this owner only,
+and only while they still carry the original placeholder phone, zero balance and no assigned rep.
+Rows skipped by the migration's `ON CONFLICT` guard, and seeded rows later edited, are preserved.
+Because invoices/payments reference customers with `ON DELETE RESTRICT`, one matching customer with
+transactions aborts the entire rollback; resolve those references before running it.
 
 ### Supplier purchase returns hardening (`0040`, applied 2026-11-28)
 
@@ -59,7 +143,7 @@ rewrite stock rows). Reconcile affected products manually if such cycles occurre
 | # | Issue | Evidence | Recommended fix |
 |---|---|---|---|
 | 1 | ~~`kpi_summary()` references `expenses.expense_date`, but the column is `date`~~ **Resolved by `0039`** — the recreated function uses `expenses.date`. | `0021_reservations_and_returns.sql:877`; schema in `0010_all_features_management.sql:194` | No further action |
-| 2 | Audit trigger reads `NEW.title` / `OLD.title` on `expenses`, but the column is `description` | `0019_audit_logs.sql:162,212,243` | Use `NEW.description` / `OLD.description` |
+| 2 | ~~Audit trigger reads `NEW.title` / `OLD.title` on `expenses`~~ **Resolved by `0043`** — uses `NEW.description` / `OLD.description` now | `0019_audit_logs.sql:162,212,243`; `0043_expenses_audit_trigger_fix.sql` | No further action |
 | 3 | ~~App calls `product_stock_summary_v3()` but no migration defines it~~ **Resolved by `0035`** — the function is now created explicitly with authenticated-only EXECUTE. |
 | 4 | `DROP FUNCTION product_stock_summary()` may be blocked by `stock_valuation()` dependency | `0020_expiry_and_stock_alerts.sql:76`; `0018_inventory.sql:588-605` | Drop/recreate both functions together in a new migration |
 | 5 | SECURITY DEFINER functions recreated with `search_path = public` (loses `pg_temp` hardening from `0014`) — **partially resolved**: `0035` covered the statement, invoice/return write, v3 stock and permission functions; `0036` covered the legacy stock functions; supplier-purchase functions from `0026`–`0029` remain open | `0018`, `0020`, `0021`, `0026`–`0029` | Re-apply `SET search_path = public, pg_temp` to the remaining supplier-purchase functions |
