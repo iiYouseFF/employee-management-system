@@ -2,7 +2,8 @@
  * Typed source of truth for per-rep granular permissions.
  *
  * The keys and defaults below must stay in sync with the `permissions` jsonb
- * default in `supabase/migrations/0034_rep_granular_permissions.sql`.
+ * default in `supabase/migrations/0034_rep_granular_permissions.sql`, as extended
+ * by `supabase/migrations/0046_rep_direct_call_permission.sql`.
  */
 
 export const REP_PERMISSION_KEYS = [
@@ -21,6 +22,7 @@ export const REP_PERMISSION_KEYS = [
   'record_payment',
   'create_return',
   'export_print',
+  'call_customers',
 ] as const
 
 export type RepPermissionKey = (typeof REP_PERMISSION_KEYS)[number]
@@ -42,6 +44,7 @@ export const REP_PERMISSION_LABELS: Record<RepPermissionKey, string> = {
   record_payment: 'تسجيل مدفوعات العملاء',
   create_return: 'إنشاء مرتجعات وتعديلها',
   export_print: 'الطباعة والتصدير',
+  call_customers: 'الاتصال المباشر بالعملاء',
 }
 
 export const REP_PERMISSION_GROUPS: { id: string; label: string; keys: RepPermissionKey[] }[] = [
@@ -70,6 +73,7 @@ export const REP_PERMISSION_GROUPS: { id: string; label: string; keys: RepPermis
       'record_payment',
       'create_return',
       'export_print',
+      'call_customers',
     ],
   },
 ]
@@ -91,6 +95,7 @@ export const DEFAULT_REP_PERMISSIONS: RepPermissions = {
   record_payment: false,
   create_return: false,
   export_print: true,
+  call_customers: true,
 }
 
 /** Which permission controls visibility of each tab. */
@@ -112,7 +117,9 @@ export function normalizeRepPermissions(value: unknown): RepPermissions {
   const raw = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
   const result = { ...DEFAULT_REP_PERMISSIONS }
   for (const key of REP_PERMISSION_KEYS) {
-    result[key] = raw[key] === true
+    // Only `call_customers` was absent from pre-0046 stored JSON; keep the old
+    // deny-by-default behavior for any other missing key.
+    result[key] = key in raw ? raw[key] === true : key === 'call_customers'
   }
   return result
 }

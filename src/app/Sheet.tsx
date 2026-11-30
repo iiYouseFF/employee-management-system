@@ -113,6 +113,7 @@ export default function Sheet() {
   const canRecordPayment = can('record_payment')
   const canCreateReturn = can('create_return')
   const canExportPrint = can('export_print')
+  const canCallCustomers = can('call_customers')
 
   const setActiveTab = (tab: string) => {
     setActiveTabState(tab)
@@ -432,7 +433,7 @@ export default function Sheet() {
           {activeTab === 'returns' && <ReturnsTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} isReadOnly={!canCreateReturn} />}
           {activeTab === 'statement' && <StatementTab repFilter={effectiveRepFilter} />}
           {activeTab === 'monthly' && <MonthlyTab repFilter={effectiveRepFilter} reps={reps} />}
-          {activeTab === 'customers' && <CustomersTab showToast={showToast} repFilter={effectiveRepFilter} isReadOnly={isReadOnly} />}
+          {activeTab === 'customers' && <CustomersTab showToast={showToast} repFilter={effectiveRepFilter} isReadOnly={isReadOnly} canCallCustomers={canCallCustomers} />}
           {activeTab === 'suppliers' && isManager && <SupplierDirectoryTab showToast={showToast} />}
           {activeTab === 'supplier_purchases' && isManager && <SupplierPurchasesTab showToast={showToast} createSignal={pending === 'supplier_purchases' ? nonce : undefined} onSignalHandled={consume} />}
           {activeTab === 'supplier_returns' && isManager && <SupplierReturnsTab showToast={showToast} />}

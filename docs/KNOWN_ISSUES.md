@@ -3,9 +3,9 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0046_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0047_…` or later, never edit applied files)
 
-**Status (2026-11-30):** migrations through `0045_seed_customers` are applied on the
+**Status (2026-11-30):** migrations through `0046_rep_direct_call_permission` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now
 recorded as applied in remote migration history (see `0043`), so its backfill must not be run.
 `0039` added manager-only supplier purchase returns with stock movements, ledger/KPI/cashflow
@@ -20,13 +20,14 @@ that implementation (statement isolation, ACLs, reference validation and `search
 `0036` closed the legacy stock RPC bypass. `0040` hardened the supplier-return functions, ledger view and
 statement ACLs (details below). `0041` added invoice-line units. `0042` performed the one-way production
 data reset described below. `0043` fixed the expenses audit trigger and repaired the `0038` history
-entry. `0044` re-applied the products catalog import after the reset, and `0045` seeded the customers
-from `seed/customers_clean.xlsx` (see below). The next free remote number is `0046`.
+entry. `0044` re-applied the products catalog import after the reset, `0045` seeded the customers
+from `seed/customers_clean.xlsx`, and `0046` added the rep `call_customers` permission (see below).
+The next free remote number is `0047`.
 
 **Migration filename note:** both applied migrations use the `0031_` prefix locally
 (`0031_unpaid_overdue_invoices.sql` and `0031_product_customer_breakdown_fix.sql`); the remote
 tracks them under distinct timestamp versions. They are applied files and must not be renamed;
-use `0046_` or later for the next remote migration. Never force-apply the local `0038` file after
+use `0047_` or later for the next remote migration. Never force-apply the local `0038` file after
 the `0042` reset; its history row now records it as applied. The products import file also uses
 the `0042_` prefix; see the duplicate-version hazard below.
 
@@ -107,6 +108,23 @@ and only while they still carry the original placeholder phone, zero balance and
 Rows skipped by the migration's `ON CONFLICT` guard, and seeded rows later edited, are preserved.
 Because invoices/payments reference customers with `ON DELETE RESTRICT`, one matching customer with
 transactions aborts the entire rollback; resolve those references before running it.
+
+### Rep direct-call permission (`0046`, applied 2026-11-30)
+
+Added `call_customers: true` as the 16th key in the default `public.reps.permissions` jsonb object and
+additively backfilled existing reps missing that key. No RLS policy, function or structural
+column/type change was made — only the column default and row data changed. This is a UI-facing
+capability (tappable `tel:` links in the customers mobile card view), not a database security
+boundary. Live verification: 4 reps before the migration all lacked the key; after applying it all 4
+had the full 16-key object with `call_customers = true`. Current state is 4/4 with the key present,
+3 allowed and 1 explicitly denied — the UI honors the denied rep. Generated types are unchanged.
+
+Rollback: restore the 15-key default documented in `supabase/migrations/0046_rep_direct_call_permission.sql`.
+Deleting the key with `permissions - 'call_customers'` is **not sufficient by itself**: the frontend
+normalizer falls back to the default (`true`) for a missing `call_customers`, so tappable links would
+remain enabled. To fully revert, also revert the `call_customers` key/group/default in
+`src/features/reps/repPermissions.ts` and have clients refresh, or set the key to `false` for all
+reps instead of deleting it. Do not edit the applied migration file itself.
 
 ### Supplier purchase returns hardening (`0040`, applied 2026-11-28)
 

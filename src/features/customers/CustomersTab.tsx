@@ -10,7 +10,7 @@ import { MobileCard, MobileCardRow } from '@/shared/ui/MobileCards'
 import CumulativeCustomerStatementModal from '@/features/statements/CumulativeCustomerStatementModal'
 import { formatMoney } from '@/shared/lib/format'
 
-export default function CustomersTab({ showToast, repFilter, isReadOnly = false }: any) {
+export default function CustomersTab({ showToast, repFilter, isReadOnly = false, canCallCustomers = true }: any) {
   const { data: customers = [], isLoading, error } = useCustomers(repFilter)
   const { data: reps = [] } = useReps()
   const upsertCustomer = useUpsertCustomer()
@@ -100,7 +100,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false 
         hasData={paginatedCustomers.length > 0}
         empty={searchTerm ? 'لا توجد نتائج تطابق البحث.' : 'لا يوجد عملاء حالياً.'}
         cards={paginatedCustomers.map((c: any) => {
-          const phoneHref = dialablePhone(c.phone)
+          const phoneHref = canCallCustomers ? dialablePhone(c.phone) : null
           return (
             <MobileCard key={c.id}>
               <div className="flex items-start justify-between gap-3">
