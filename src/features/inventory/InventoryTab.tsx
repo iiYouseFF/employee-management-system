@@ -35,16 +35,18 @@ import { getUiLang } from '@/shared/lib/bilingual'
 // ─── Stock-in form modal ──────────────────────────────────────────────────────
 function StockInModal({
   products,
+  defaultProductId,
   onClose,
   onSuccess,
 }: {
   products: { id: string; name_ar: string; sku: string | null; unit: string | null }[]
+  defaultProductId?: string
   onClose: () => void
   onSuccess: () => void
 }) {
   const receive = useReceiveStock()
   const [form, setForm] = useState({
-    product_id: '',
+    product_id: defaultProductId ?? '',
     qty: '',
     unit_cost: '',
     notes: '',
@@ -302,6 +304,7 @@ export default function InventoryTab({
     initialAlertFilter !== 'all' ? 'alerts' : 'onhand'
   )
   const [stockInOpen, setStockInOpen] = useState(false)
+  const [stockInDefaultId, setStockInDefaultId] = useState<string | undefined>()
   const [bulkReceiveOpen, setBulkReceiveOpen] = useState(false)
   const [adjustOpen, setAdjustOpen] = useState(false)
   const [adjustDefaultId, setAdjustDefaultId] = useState<string | undefined>()
@@ -333,6 +336,12 @@ export default function InventoryTab({
     setToast(msg)
     setTimeout(() => setToast(''), 3500)
   }, [])
+
+  // Row-level stock-in actions preselect the clicked product; the header action leaves it blank.
+  const openStockIn = (productId?: string) => {
+    setStockInDefaultId(productId)
+    setStockInOpen(true)
+  }
 
   const categories = useMemo(() => {
     const s = new Set<string>()
@@ -542,7 +551,7 @@ export default function InventoryTab({
         count={stock.length}
         actions={
           <>
-            <button onClick={() => setStockInOpen(true)} disabled={isReadOnly} className="app-btn app-btn-primary text-xs py-2">
+            <button onClick={() => openStockIn()} disabled={isReadOnly} className="app-btn app-btn-primary text-xs py-2">
               <span>+</span> استلام فردي (بدون فاتورة)
             </button>
             <button
@@ -835,7 +844,7 @@ export default function InventoryTab({
                             تحليل المبيعات
                           </button>
                           <button
-                            onClick={() => { setStockInOpen(true) }}
+                            onClick={() => openStockIn(row.product_id)}
                             disabled={isReadOnly}
                             className="app-btn app-btn-sm app-btn-ghost text-[10px] text-emerald-700 hover:border-emerald-400"
                             title="استلام بضاعة"
@@ -953,7 +962,7 @@ export default function InventoryTab({
                         تحليل المبيعات
                       </button>
                       <button
-                        onClick={() => setStockInOpen(true)}
+                        onClick={() => openStockIn(row.product_id)}
                         disabled={isReadOnly}
                         className="app-btn app-btn-sm app-btn-ghost text-xs text-emerald-700 hover:border-emerald-400"
                       >
@@ -1111,7 +1120,7 @@ export default function InventoryTab({
                       <td>
                         <div className="flex gap-1 justify-center">
                           <button
-                            onClick={() => setStockInOpen(true)}
+                            onClick={() => openStockIn(row.product_id)}
                             className="app-btn app-btn-sm app-btn-ghost text-[10px] text-emerald-700 hover:border-emerald-400"
                             disabled={isReadOnly}
                           >
@@ -1185,7 +1194,7 @@ export default function InventoryTab({
                   </div>
                   <div className="flex justify-end gap-2 pt-2 border-t border-border/50">
                     <button
-                      onClick={() => setStockInOpen(true)}
+                      onClick={() => openStockIn(row.product_id)}
                       disabled={isReadOnly}
                       className="app-btn app-btn-sm app-btn-ghost text-xs text-emerald-700"
                     >
@@ -1545,9 +1554,11 @@ export default function InventoryTab({
       {stockInOpen && (
         <StockInModal
           products={products}
-          onClose={() => setStockInOpen(false)}
+          defaultProductId={stockInDefaultId}
+          onClose={() => { setStockInOpen(false); setStockInDefaultId(undefined) }}
           onSuccess={() => {
             setStockInOpen(false)
+            setStockInDefaultId(undefined)
             showToast('تم تسجيل استلام البضاعة بنجاح')
           }}
         />
