@@ -1,4 +1,36 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
+
+const isVisible = (element: Element) => element.getClientRects().length > 0
+
+/** Finds the visible table (or mobile card list) that belongs to this pagination block. */
+function findTableView(root: HTMLElement): HTMLElement | null {
+  let node: HTMLElement | null = root
+  while (node) {
+    let sibling: Element | null = node.previousElementSibling
+    while (sibling) {
+      if (isVisible(sibling)) {
+        const table = Array.from(sibling.querySelectorAll('table')).find(isVisible)
+        return (table ?? sibling) as HTMLElement
+      }
+      sibling = sibling.previousElementSibling
+    }
+    node = node.parentElement
+  }
+  return null
+}
+
+/** Height of the app's sticky header, so the table top is not hidden underneath it. */
+function getStickyHeaderHeight(): number {
+  let height = 0
+  document.querySelectorAll<HTMLElement>('header, [class*="sticky"]').forEach((element) => {
+    const style = getComputedStyle(element)
+    if (style.position !== 'sticky' && style.position !== 'fixed') return
+    if (parseFloat(style.top || '0') !== 0) return
+    const rect = element.getBoundingClientRect()
+    if (rect.top <= 1 && rect.height > 0) height = Math.max(height, rect.height)
+  })
+  return height
+}
 
 interface PaginationProps {
   currentPage: number
@@ -19,6 +51,7 @@ export default function Pagination({
   onPageSizeChange,
   pageSizeOptions = [10, 15, 25, 50],
 }: PaginationProps) {
+  const rootRef = useRef<HTMLDivElement>(null)
   const pages = useMemo(() => {
     const list: (number | string)[] = []
     if (totalPages <= 7) {
@@ -37,11 +70,25 @@ export default function Pagination({
 
   if (totalItems === 0) return null
 
+  const goToPage = (page: number) => {
+    onPageChange(page)
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const behavior = prefersReducedMotion ? 'auto' : 'smooth'
+    const target = rootRef.current ? findTableView(rootRef.current) : null
+    if (!target) {
+      window.scrollTo({ top: 0, behavior })
+      return
+    }
+    const top = target.getBoundingClientRect().top + window.scrollY - getStickyHeaderHeight() - 8
+    window.scrollTo({ top: Math.max(0, top), behavior })
+  }
+
   const startItem = (currentPage - 1) * pageSize + 1
   const endItem = Math.min(currentPage * pageSize, totalItems)
 
   return (
     <div
+      ref={rootRef}
       className="flex flex-col sm:flex-row items-center justify-between gap-3 py-3 px-2 border-t border-slate-200 text-xs text-slate-600 select-none"
       dir="rtl"
     >
@@ -59,7 +106,7 @@ export default function Pagination({
               value={pageSize}
               onChange={(e) => {
                 onPageSizeChange(Number(e.target.value))
-                onPageChange(1)
+                goToPage(1)
               }}
               className="py-1 px-2 border border-slate-300 rounded-lg bg-white text-xs font-num font-bold text-slate-900 focus:outline-none focus:border-primary-500"
             >
@@ -78,7 +125,7 @@ export default function Pagination({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => onPageChange(currentPage - 1)}
+            onClick={() => goToPage(currentPage - 1)}
             disabled={currentPage <= 1}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-xs text-slate-700 transition-colors"
             title="الصفحة السابقة"
@@ -103,7 +150,7 @@ export default function Pagination({
                   key={`page-${pageNum}`}
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
-                  onClick={() => onPageChange(pageNum)}
+                  onClick={() => goToPage(pageNum)}
                   className={`min-w-[32px] h-8 px-2 rounded-lg text-xs font-extrabold font-num transition-colors ${
                     isActive
                       ? 'bg-primary-700 text-white shadow-sm'
@@ -118,7 +165,7 @@ export default function Pagination({
 
           <button
             type="button"
-            onClick={() => onPageChange(currentPage + 1)}
+            onClick={() => goToPage(currentPage + 1)}
             disabled={currentPage >= totalPages}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-xs text-slate-700 transition-colors"
             title="الصفحة التالية"
