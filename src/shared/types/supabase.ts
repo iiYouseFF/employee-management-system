@@ -282,6 +282,7 @@ export type Database = {
       customers: {
         Row: {
           created_at: string
+          credit_limit: number
           id: string
           name: string
           opening_balance: number
@@ -292,6 +293,7 @@ export type Database = {
         }
         Insert: {
           created_at?: string
+          credit_limit?: number
           id?: string
           name: string
           opening_balance?: number
@@ -302,6 +304,7 @@ export type Database = {
         }
         Update: {
           created_at?: string
+          credit_limit?: number
           id?: string
           name?: string
           opening_balance?: number
@@ -1300,6 +1303,13 @@ export type Database = {
             foreignKeyName: "credit_invoices_customer_id_fkey"
             columns: ["customer_id"]
             isOneToOne: false
+            referencedRelation: "v_customer_live_balances"
+            referencedColumns: ["customer_id"]
+          },
+          {
+            foreignKeyName: "credit_invoices_customer_id_fkey"
+            columns: ["customer_id"]
+            isOneToOne: false
             referencedRelation: "v_customer_statement"
             referencedColumns: ["customer_id"]
           },
@@ -1312,16 +1322,36 @@ export type Database = {
           },
         ]
       }
+      v_customer_live_balances: {
+        Row: {
+          credit_invoices: number | null
+          credit_limit: number | null
+          credit_returns: number | null
+          customer_id: string | null
+          down_payments: number | null
+          linked_payments: number | null
+          live_balance: number | null
+          opening_balance: number | null
+          owner_id: string | null
+          pooled_after_opening: number | null
+          remaining_opening_balance: number | null
+          unlinked_payments: number | null
+        }
+        Relationships: []
+      }
       v_customer_statement: {
         Row: {
           cash_tot: number | null
+          credit_returns: number | null
           credit_tot: number | null
           customer: string | null
           customer_id: string | null
+          opening_balance: number | null
           owner_id: string | null
           pay_tot: number | null
           phone: string | null
           remaining: number | null
+          remaining_opening_balance: number | null
           reps_list: string | null
         }
         Relationships: []

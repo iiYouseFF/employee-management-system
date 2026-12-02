@@ -54,12 +54,13 @@ Both Customer and Supplier statements use a chronological running balance model:
 
 | Account Type | Debit (مدين) | Credit (دائن) | Running Balance Formula |
 |---|---|---|---|
-| **Customer (Receivables)** | Credit Invoice (زيادة مديونية العميل) | Payments received / Down payment (سداد العميل) | $\text{Opening} + \sum (\text{Debit} - \text{Credit})$ |
+| **Customer (Receivables)** | Credit Invoice (زيادة مديونية العميل), opening balance | Payments received / Down payment (سداد العميل) | $\text{Opening} + \sum (\text{Debit} - \text{Credit})$ |
 | **Supplier (Payables)** | Payment to supplier (سداد للمورد) / payable-reducing purchase return (مرتجع يقلّل الدين) | Credit Purchase (فاتورة مشتريات آجل) | $\text{Opening} + \sum (\text{Credit} - \text{Debit})$ |
 
 - **Opening Balance (`رصيد أول المدة`)**:
   - Represents the account's historical balance before the filtered start date (`p_from`).
-  - Correctly calculated via the Postgres RPCs: [customer_statement](../supabase/migrations/0010_all_features_management.sql) (updated in [0013](../supabase/migrations/0013_simplify_suppliers.sql) and [0021](../supabase/migrations/0021_reservations_and_returns.sql)) and [supplier_statement](../supabase/migrations/0013_simplify_suppliers.sql).
+  - **Customers:** the stored `customers.opening_balance` is the amount the **customer has to pay us** (receivable/debit on their ledger), typically carried over from the old ERP. A positive value *increases* the running balance. `0047` briefly inverted this; `0048` restored the convention.
+  - Correctly calculated via the Postgres RPCs: [customer_statement](../supabase/migrations/0048_customer_opening_balance_debit.sql) (latest definition) and [supplier_statement](../supabase/migrations/0040_purchase_returns_hardening.sql) (latest definition).
 
 ---
 

@@ -227,14 +227,17 @@ export function useSaveCreditInvoice() {
     mutationFn: async ({
       invoice,
       lines,
+      override,
     }: {
       invoice: Record<string, unknown>
       lines: InvoiceLine[]
+      override?: boolean
     }) => {
       const { data, error } = await supabase.rpc('save_credit_invoice', {
         p_invoice: invoice as any,
         p_lines: lines as any,
-      })
+        p_manager_override: !!override,
+      } as any)
       if (error) throw error
       return data as string
     },

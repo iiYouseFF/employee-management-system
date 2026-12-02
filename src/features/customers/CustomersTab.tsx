@@ -1,5 +1,5 @@
 ﻿import { useEffect, useMemo, useState } from 'react'
-import { useCustomers, useUpsertCustomer, useUpdateCustomer, useDeleteCustomer } from '@/features/sales/useInvoices'
+import { useCustomers, useCustomerLiveBalances, useUpsertCustomer, useUpdateCustomer, useDeleteCustomer } from '@/features/sales/useInvoices'
 import { useReps } from '@/features/reps/useReps'
 import FormModal from '@/shared/ui/FormModal'
 import Pagination from '@/shared/ui/Pagination'
@@ -7,15 +7,22 @@ import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { MobileCard, MobileCardRow } from '@/shared/ui/MobileCards'
+import { MoneyText } from '@/shared/ui/MoneyText'
 import CumulativeCustomerStatementModal from '@/features/statements/CumulativeCustomerStatementModal'
 import { formatMoney } from '@/shared/lib/format'
 
 export default function CustomersTab({ showToast, repFilter, isReadOnly = false, canCallCustomers = true }: any) {
   const { data: customers = [], isLoading, error } = useCustomers(repFilter)
+  const { data: liveBalances = [] } = useCustomerLiveBalances()
   const { data: reps = [] } = useReps()
   const upsertCustomer = useUpsertCustomer()
   const updateCustomer = useUpdateCustomer()
   const deleteCustomer = useDeleteCustomer()
+  const liveById = useMemo(() => {
+    const map: Record<string, any> = {}
+    for (const row of liveBalances as any[]) map[String(row.customer_id)] = row
+    return map
+  }, [liveBalances])
   const [searchTerm, setSearchTerm] = useState('')
   const [editing, setEditing] = useState<any | null>(null)
   const [statementCustomer, setStatementCustomer] = useState<any | null>(null)
@@ -52,8 +59,8 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
     return `tel:${value.replace(/[^\d+]/g, '')}`
   }
 
-  const openNew = () => setEditing({ name: '', phone: '', representative_id: '', opening_balance: 0 })
-  const openEdit = (customer: any) => setEditing({ id: customer.id, name: customer.name, phone: customer.phone || '', representative_id: customer.representative_id || '', opening_balance: customer.opening_balance ?? 0 })
+  const openNew = () => setEditing({ name: '', phone: '', representative_id: '', opening_balance: 0, credit_limit: 0 })
+  const openEdit = (customer: any) => setEditing({ id: customer.id, name: customer.name, phone: customer.phone || '', representative_id: customer.representative_id || '', opening_balance: customer.opening_balance ?? 0, credit_limit: customer.credit_limit ?? 0 })
 
   const handleSubmit = async (values: Record<string, any>) => {
     const payload = {
@@ -62,6 +69,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
       representative_id: values.representative_id || null,
       representative_name: reps.find((r: any) => r.id === values.representative_id)?.name || null,
       opening_balance: values.opening_balance,
+      credit_limit: values.credit_limit,
     }
     try {
       if (editing?.id) { await updateCustomer.mutateAsync({ id: editing.id, ...payload } as any); showToast('تم تحديث بيانات العميل بنجاح') }
@@ -101,6 +109,8 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
         empty={searchTerm ? 'لا توجد نتائج تطابق البحث.' : 'لا يوجد عملاء حالياً.'}
         cards={paginatedCustomers.map((c: any) => {
           const phoneHref = canCallCustomers ? dialablePhone(c.phone) : null
+          const live = liveById[c.id]
+          const currentDue = Number(live?.live_balance ?? c.opening_balance ?? 0)
           return (
             <MobileCard key={c.id}>
               <div className="flex items-start justify-between gap-3">
@@ -117,6 +127,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
                 <span className="app-pill app-pill-neutral shrink-0">{repName(c)}</span>
               </div>
               <MobileCardRow label="الرصيد الافتتاحي" value={<span className="num font-bold">{formatMoney(c.opening_balance || 0)}</span>} />
+              <MobileCardRow label="الرصيد الحالي المستحق" value={<MoneyText amount={currentDue} className={`num font-bold ${currentDue > 0 ? 'text-rose-700' : 'text-slate-900'}`} />} />
               <div className="flex flex-wrap gap-2 pt-1">
                 <button type="button" onClick={() => setStatementCustomer(c)} className="app-btn app-btn-secondary app-btn-sm flex-1">كشف الحساب</button>
                 {!isReadOnly && <button type="button" onClick={() => openEdit(c)} className="app-btn app-btn-ghost app-btn-sm flex-1">تعديل</button>}
@@ -135,16 +146,21 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
                     <th>رقم الهاتف</th>
                     <th>المندوب المسؤول</th>
                     <th className="text-end">الرصيد الافتتاحي</th>
+                    <th className="text-end">الرصيد الحالي المستحق</th>
                     <th className="text-center">الإجراءات</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedCustomers.map((c: any) => (
+                  {paginatedCustomers.map((c: any) => {
+                    const live = liveById[c.id]
+                    const currentDue = Number(live?.live_balance ?? c.opening_balance ?? 0)
+                    return (
                     <tr key={c.id}>
                       <td className="font-bold text-slate-900">{c.name}</td>
                       <td className="font-num font-semibold text-slate-700" dir="ltr">{c.phone || '-'}</td>
                       <td><span className="app-pill app-pill-neutral">{repName(c)}</span></td>
                       <td className="num font-bold text-slate-900">{formatMoney(c.opening_balance || 0)}</td>
+                      <td className="text-end"><MoneyText amount={currentDue} className={`num font-bold ${currentDue > 0 ? 'text-rose-700' : 'text-slate-900'}`} /></td>
                       <td>
                         <div className="flex items-center justify-center gap-1.5">
                           <button type="button" onClick={() => setStatementCustomer(c)} className="app-btn app-btn-secondary app-btn-sm">كشف حساب</button>
@@ -153,7 +169,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
                         </div>
                       </td>
                     </tr>
-                  ))}
+                  )})}
                 </tbody>
               </table>
             </div>
@@ -175,7 +191,8 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
           fields={[
             { name: 'name', label: 'اسم العميل', required: true, placeholder: 'مثال: محل الأمل للتجارة' },
             { name: 'phone', label: 'رقم الهاتف', required: true, dir: 'ltr', placeholder: '01xxxxxxxxx' },
-            { name: 'opening_balance', label: 'الرصيد الافتتاحي (ج.م)', type: 'number', step: '0.01', placeholder: '0.00' },
+            { name: 'opening_balance', label: 'الرصيد الافتتاحي — مديونية سابقة على العميل (ج.م)', type: 'number', step: '0.01', placeholder: '0.00', help: 'المبلغ المستحق على العميل قبل بدء العمل على النظام' },
+            { name: 'credit_limit', label: 'حد الائتمان (ج.م)', type: 'number', min: 0, step: '0.01', placeholder: '0 = بدون حد', help: 'اتركه 0 إذا لم يكن هناك حد أقصى للعميل' },
             { name: 'representative_id', label: 'المندوب المسؤول', type: 'searchable', placeholder: 'اختر المندوب المسؤول عن العميل', searchPlaceholder: 'ابحث عن مندوب...', options: reps.map((r: any) => ({ value: r.id, label: r.name })) },
           ]}
         />

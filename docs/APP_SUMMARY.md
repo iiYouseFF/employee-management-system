@@ -97,7 +97,7 @@ Customer directory (accounts receivable clients).
 - `name` (`text`, NOT NULL)
 - `phone` (`text`)
 - `representative_id` (`uuid`, FK `reps.id` ON DELETE SET NULL) — Assigned sales representative.
-- `opening_balance` (`numeric(14,2)`, DEFAULT `0.00`) — Initial receivable amount owed before system inception.
+- `opening_balance` (`numeric(14,2)`, DEFAULT `0.00`) — Initial amount the customer owes us (receivable), usually carried over from the old ERP; a positive value increases the customer's running balance.
 - `is_active` (`boolean`, DEFAULT `true`)
 - `created_at` (`timestamptz`, DEFAULT `now()`)
 
@@ -295,6 +295,7 @@ Immutable system audit record tracking data changes across all tables.
 
 #### Analytical Views
 - **`v_credit_invoices`:** Calculates total payments applied to each credit invoice, computed remaining balance, and dynamically updates status (`paid`, `partial`, `unpaid`).
+- **`v_customer_statement`:** Per-customer summary for the statements list (`security_invoker = true`): cash/credit totals, payments and `remaining` = opening balance + credit invoices − (payments + down payments) since `0049`. New credit invoices automatically increase `remaining`.
 - **`v_customer_transactions`:** Unified chronological ledger view combining credit invoices (Debits) and customer payments (Credits).
 - **`v_supplier_transactions`:** Unified chronological ledger view combining supplier credit purchases (Credits) and payments to suppliers (Debits).
 - **`v_product_stock` / `product_stock_summary`:** Real-time stock calculation per product aggregating `total_in`, `total_out`, `current_stock`, and weighted average cost.
@@ -302,8 +303,8 @@ Immutable system audit record tracking data changes across all tables.
 - **`stock_valuation`:** Multiplies current physical stock by weighted average cost to provide real-time inventory asset valuation.
 
 #### Core Stored Procedures (RPCs)
-- **`customer_statement(p_customer_id, p_from, p_to)` (`SECURITY INVOKER`):**
-  Calculates cumulative customer balance. Computes opening balance before `p_from`, then applies window functions over all transactions in the date range:
+- **`customer_statement(p_customer_id, p_from, p_to)` (`SECURITY DEFINER`):**
+  Calculates cumulative customer balance. Computes the opening receivable before `p_from`, then applies window functions over all transactions in the date range:
   $$\text{Running Balance} = \text{Opening Balance} + \sum (\text{Debit} - \text{Credit})$$
 - **`supplier_statement(p_supplier_id, p_from, p_to)` (`SECURITY INVOKER`):**
   Calculates cumulative supplier balance (Accounts Payable):
@@ -391,7 +392,7 @@ flowchart TD
 - **Credit Entry (دائن):** Down payments, cash payments, bank transfers, and cheques decrease the customer's balance.
 - **Cumulative Running Balance:** When querying `customer_statement`, the database:
   1. Computes the opening balance as:
-     $$\text{Opening} = \text{Initial Customer Balance} + \sum_{\text{date} < p\_from} (\text{Debits} - \text{Credits})$$
+     $$\text{Opening} = \text{Initial Customer Opening Balance} + \sum_{\text{date} < p\_from} (\text{Debits} - \text{Credits})$$
   2. Traverses all transactions between `p_from` and `p_to` ordered chronologically (`tx_date`, `created_at`, `id`).
   3. Calculates the running balance row-by-row using `SUM(debit - credit) OVER (...)`.
 

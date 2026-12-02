@@ -360,7 +360,7 @@ src/
   styles/
     index.css                    # Tailwind base + design tokens + component classes
 supabase/
-  migrations/                    # Additive SQL migrations (0001–0040 applied, except pending local 0038; next free 0041; 0004–0006 skipped historically)
+  migrations/                    # Additive SQL migrations (0001–0049 applied; next free 0050; 0004–0006 skipped historically; local 0038 recorded as applied via 0043)
 docs/
   APP_SUMMARY.md                 # Technical reference: schema, RPCs, workflows
   SYSTEM_ARCHITECTURE.md         # High-level architecture & tech stack

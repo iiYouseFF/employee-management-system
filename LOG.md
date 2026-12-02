@@ -382,3 +382,12 @@
   `dpl_9E73w7NKRYLJESiDwHsPGzMaQgN5` reached READY for that SHA and is aliased to
   https://tawreed-zeta.vercel.app, which responded successfully. This docs-only follow-up records
   the deployment status; no application code changed after verification.
+## 2026-12-02 - Customer opening balance unification (Option A)
+- Track: migration/feature (approved) - unify opening balance as receivable across balances, payments, credit limits, statements, dashboard.
+- Applied 0050_customer_opening_balance_ledger.sql: added customers.credit_limit; created v_customer_live_balances (opening + confirmed credit - down payments - linked/unlinked payments - credit_balance returns, opening cleared before FIFO invoice allocation); replaced v_credit_invoices, v_customer_statement, kpi_summary receivables, receivables_aging; added projected-balance credit-limit validation in save_credit_invoice.
+- Applied 0051_fix_credit_limit_lookup.sql: appended credit_limit to v_customer_live_balances (0050 omitted it, breaking limit lookup).
+- Regenerated/merged supabase types. Added useCustomerLiveBalances; invalidated customer-live/kpi/statement queries on customer/payment/invoice/return mutations.
+- CustomersTab: opening balance label/helper, credit limit field, current due column/card with MoneyText highlight. PaymentsTab: remaining opening + unpaid invoices = total breakdown, general/opening-balance payment option, full-settle handles selected invoice/opening/total. CreditTab: live balance banner includes opening balance, projected balance, credit-limit meter and manager override prompt.
+- FormModal: optional field help text. save_credit_invoice hook accepts p_manager_override.
+- Verification: typecheck pass, lint pre-existing warnings only, build pass.
+- Known issue: 0050 view omitted credit_limit column; fixed by 0051. Future migrations start at 0052.

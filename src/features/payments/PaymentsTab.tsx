@@ -21,6 +21,7 @@ import {
   useUpdatePayment,
   useDeletePayment,
   useCustomers,
+  useCustomerLiveBalances,
   usePayments,
   useCreditInvoices,
 } from '@/features/sales/useInvoices'
@@ -35,6 +36,12 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
   const updatePayment = useUpdatePayment()
   const deletePayment = useDeletePayment()
   const { data: customers = [] } = useCustomers()
+  const { data: liveBalances = [] } = useCustomerLiveBalances()
+  const liveById = useMemo(() => {
+    const map: Record<string, any> = {}
+    for (const row of liveBalances as any[]) map[String(row.customer_id)] = row
+    return map
+  }, [liveBalances])
   const { data: settings } = useSettings()
   const { can } = useAuth()
   const canPrint = can('export_print')
@@ -68,11 +75,12 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
   }
 
   const handleSubmit = async (values: Record<string, any>) => {
+    const creditInvoiceId = values.credit_invoice_id === '__opening__' ? null : (values.credit_invoice_id || null)
     const payload = {
       date: values.date,
       customer_id: values.customer_id || null,
       rep_id: values.rep_id || null,
-      credit_invoice_id: values.credit_invoice_id || null,
+      credit_invoice_id: creditInvoiceId,
       amount: parseFloat(values.amount) || 0,
       method: values.method || 'نقدي',
     }
@@ -108,22 +116,28 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
       )
       .sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || '')))
 
-  const balanceFor = (customerId?: string | null) =>
-    creditInvoices
-      .filter((inv: any) => inv.customer_id === customerId && inv.status !== 'cancelled')
-      .reduce((sum: number, inv: any) => sum + parseFloat(inv.remaining || 0), 0)
+  const liveFor = (customerId?: string | null) => liveById[String(customerId || '')]
+  const balanceFor = (customerId?: string | null) => Number(liveFor(customerId)?.live_balance ?? 0)
+  const remainingOpeningFor = (customerId?: string | null) => Number(liveFor(customerId)?.remaining_opening_balance ?? 0)
 
-  /** One-click settlement: fill the full remaining of the linked (or oldest open) invoice. */
+  /** One-click settlement: selected invoice, remaining opening, or total live balance. */
   const settleFullRemaining = (values: Record<string, any>, setField: (name: string, value: any) => void) => {
     const customerId = values.customer_id
     if (!customerId) return
     const linked = creditInvoices.find(
       (inv: any) => inv.id === values.credit_invoice_id && inv.customer_id === customerId
     )
-    const target = linked || openInvoicesFor(customerId)[0]
-    if (!target) return
-    if (!linked) setField('credit_invoice_id', target.id)
-    setField('amount', String(Math.max(0, parseFloat(String(target.remaining || 0))).toFixed(2)))
+    if (linked) {
+      setField('amount', String(Math.max(0, parseFloat(String(linked.remaining || 0))).toFixed(2)))
+      return
+    }
+    const remainingOpening = remainingOpeningFor(customerId)
+    if (values.credit_invoice_id === '__opening__' || (remainingOpening > 0 && openInvoicesFor(customerId).length === 0)) {
+      setField('credit_invoice_id', '__opening__')
+      setField('amount', String(Math.max(0, remainingOpening).toFixed(2)))
+      return
+    }
+    setField('amount', String(Math.max(0, balanceFor(customerId)).toFixed(2)))
   }
 
   const [searchTerm, setSearchTerm] = useState('')
@@ -553,18 +567,26 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
             return patch
           }}
           renderExtras={(values, setField) => {
-            const balance = balanceFor(values.customer_id)
+            const live = liveFor(values.customer_id)
+            const remainingOpening = Math.max(0, Number(live?.remaining_opening_balance ?? 0))
+            const unpaidInvoices = Math.max(0, Number(live?.live_balance ?? 0) - remainingOpening)
+            const balance = Math.max(0, Number(live?.live_balance ?? 0))
             return (
-              <div className="rounded-xl border border-primary-100 bg-primary-50/70 p-3 text-xs">
+              <div className="rounded-xl border border-primary-100 bg-primary-50/70 p-3 text-xs space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-primary-900">رصيد العميل الحالي (الآجل غير المسدد)</span>
+                  <span className="font-bold text-primary-900">إجمالي رصيد العميل الحالي</span>
                   <span className="num font-extrabold text-[13px] text-primary-900">{formatMoney(balance)}</span>
+                </div>
+                <div className="grid gap-1 text-[11px] text-slate-700">
+                  <div className="flex items-center justify-between gap-2"><span>رصيد أول المدة المتبقي</span><span className="num font-bold">{formatMoney(remainingOpening)}</span></div>
+                  <div className="flex items-center justify-between gap-2"><span>فواتير آجلة غير مسددة</span><span className="num font-bold">{formatMoney(unpaidInvoices)}</span></div>
+                  <div className="flex items-center justify-between gap-2 border-t border-primary-100 pt-1 font-bold text-primary-900"><span>المعادلة</span><span className="num">{formatMoney(remainingOpening)} + {formatMoney(unpaidInvoices)} = {formatMoney(balance)}</span></div>
                 </div>
                 {values.customer_id && balance > 0 && (
                   <button
                     type="button"
                     onClick={() => settleFullRemaining(values, setField)}
-                    className="app-btn app-btn-secondary app-btn-sm mt-2 text-xs font-bold"
+                    className="app-btn app-btn-secondary app-btn-sm text-xs font-bold"
                   >
                     سداد كامل المتبقي
                   </button>
@@ -588,21 +610,24 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
               label: 'ربط بفاتورة آجل (اختياري)',
               type: 'select',
               placeholder: 'بدون ربط بفاتورة محددة (على الحساب)',
-              options: (values) =>
-                creditInvoices
-                  .filter(
-                    (inv: any) => !values.customer_id || inv.customer_id === values.customer_id
-                  )
-                  .sort((a: any, b: any) =>
-                    String(a.date || '').localeCompare(String(b.date || ''))
-                  )
+              options: (values) => {
+                const opts: Array<{ value: string; label: string }> = []
+                const remainingOpening = remainingOpeningFor(values.customer_id)
+                if (values.customer_id && remainingOpening > 0) {
+                  opts.push({ value: '__opening__', label: `سداد من الرصيد العام / الرصيد الافتتاحي (بدون ربط بفاتورة محددة) — متبقي ${formatMoney(remainingOpening)}` })
+                }
+                opts.push(...creditInvoices
+                  .filter((inv: any) => !values.customer_id || inv.customer_id === values.customer_id)
+                  .sort((a: any, b: any) => String(a.date || '').localeCompare(String(b.date || '')))
                   .map((inv: any) => ({
                     value: inv.id,
                     label:
                       parseFloat(inv.remaining || 0) > 0
                         ? `${inv.invoice_no} (متبقي ${formatMoney(inv.remaining)})`
                         : `${inv.invoice_no} (مسدد بالكامل)`,
-                  })),
+                  })))
+                return opts
+              },
             },
             {
               name: 'amount',

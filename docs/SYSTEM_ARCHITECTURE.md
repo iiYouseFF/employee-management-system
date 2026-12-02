@@ -15,7 +15,7 @@ The Employee Management System is a specialized, multi-role ERP built for distri
 1. **Database as the Single Source of Truth (SSOT) & Security Boundary:**
    - Security and data isolation are not delegated to client-side flags or API route handlers. PostgreSQL Row Level Security (RLS) and `SECURITY DEFINER` functions strictly enforce tenancy and role-based data boundaries directly inside the database engine.
 2. **Double-Entry & Cumulative Ledger Accounting:**
-   - Monetary figures are not computed on-the-fly via unindexed client loops. Window functions and views compute cumulative running balances (Opening Balance + Debits − Credits) chronologically.
+   - Monetary figures are not computed on-the-fly via unindexed client loops. Window functions and views compute cumulative running balances chronologically from the account's opening balance and its signed debit/credit entries (a customer opening balance is an amount owed to the business).
 3. **Exact Decimal Precision:**
    - Financial transactions strictly avoid floating-point inaccuracies by using Postgres `numeric(14,2)` and ISO string/BigInt equivalents across serialization layers.
 4. **Arabic-First & RTL Ergonomics:**

@@ -123,7 +123,7 @@ Customer directory (accounts receivable clients).
 - `name` (`text`, NOT NULL)
 - `phone` (`text`)
 - `representative_id` (`uuid`, FK `reps.id` ON DELETE SET NULL) — Assigned sales representative.
-- `opening_balance` (`numeric(14,2)`, DEFAULT `0.00`) — Initial receivable amount owed before system inception.
+- `opening_balance` (`numeric(14,2)`, DEFAULT `0.00`) — Initial amount the customer owes us (receivable), usually carried over from the old ERP; a positive value increases the customer's running balance.
 - `is_active` (`boolean`, DEFAULT `true`)
 - `created_at` (`timestamptz`, DEFAULT `now()`)
 
@@ -321,6 +321,7 @@ Immutable system audit record tracking data changes across all tables.
 
 #### Analytical Views
 - **`v_credit_invoices`:** Calculates total payments applied to each credit invoice, computed remaining balance, and dynamically updates status (`paid`, `partial`, `unpaid`).
+- **`v_customer_statement`:** Per-customer summary for the statements list (`security_invoker = true`): cash/credit totals, payments and `remaining` = opening balance + credit invoices − (payments + down payments) since `0049`. New credit invoices automatically increase `remaining`.
 - **`v_customer_transactions`:** Unified chronological ledger view combining credit invoices (Debits) and customer payments (Credits).
 - **`v_supplier_transactions`:** Unified chronological ledger view combining supplier credit purchases (Credits) and payments to suppliers (Debits).
 - **`v_product_stock` / `product_stock_summary`:** Real-time stock calculation per product aggregating `total_in`, `total_out`, `current_stock`, and weighted average cost.
@@ -328,8 +329,8 @@ Immutable system audit record tracking data changes across all tables.
 - **`stock_valuation`:** Multiplies current physical stock by weighted average cost to provide real-time inventory asset valuation.
 
 #### Core Stored Procedures (RPCs)
-- **`customer_statement(p_customer_id, p_from, p_to)` (`SECURITY INVOKER`):**
-  Calculates cumulative customer balance. Computes opening balance before `p_from`, then applies window functions over all transactions in the date range:
+- **`customer_statement(p_customer_id, p_from, p_to)` (`SECURITY DEFINER`):**
+  Calculates cumulative customer balance. Computes the opening receivable before `p_from`, then applies window functions over all transactions in the date range:
   $$\text{Running Balance} = \text{Opening Balance} + \sum (\text{Debit} - \text{Credit})$$
 - **`supplier_statement(p_supplier_id, p_from, p_to)` (`SECURITY INVOKER`):**
   Calculates cumulative supplier balance (Accounts Payable):
@@ -417,7 +418,7 @@ flowchart TD
 - **Credit Entry (دائن):** Down payments, cash payments, bank transfers, and cheques decrease the customer's balance.
 - **Cumulative Running Balance:** When querying `customer_statement`, the database:
   1. Computes the opening balance as:
-     $$\text{Opening} = \text{Initial Customer Balance} + \sum_{\text{date} < p\_from} (\text{Debits} - \text{Credits})$$
+     $$\text{Opening} = \text{Initial Customer Opening Balance} + \sum_{\text{date} < p\_from} (\text{Debits} - \text{Credits})$$
   2. Traverses all transactions between `p_from` and `p_to` ordered chronologically (`tx_date`, `created_at`, `id`).
   3. Calculates the running balance row-by-row using `SUM(debit - credit) OVER (...)`.
 
@@ -522,7 +523,7 @@ The Employee Management System is a specialized, multi-role ERP built for distri
 1. **Database as the Single Source of Truth (SSOT) & Security Boundary:**
    - Security and data isolation are not delegated to client-side flags or API route handlers. PostgreSQL Row Level Security (RLS) and `SECURITY DEFINER` functions strictly enforce tenancy and role-based data boundaries directly inside the database engine.
 2. **Double-Entry & Cumulative Ledger Accounting:**
-   - Monetary figures are not computed on-the-fly via unindexed client loops. Window functions and views compute cumulative running balances (Opening Balance + Debits − Credits) chronologically.
+   - Monetary figures are not computed on-the-fly via unindexed client loops. Window functions and views compute cumulative running balances chronologically from the account's opening balance and its signed debit/credit entries (a customer opening balance is an amount owed to the business).
 3. **Exact Decimal Precision:**
    - Financial transactions strictly avoid floating-point inaccuracies by using Postgres `numeric(14,2)` and ISO string/BigInt equivalents across serialization layers.
 4. **Arabic-First & RTL Ergonomics:**
@@ -727,7 +728,7 @@ src/
 ## 7. Deployment & Operational Lifecycle
 
 - **Hosting Environment:** Optimized for Vercel Static Hosting with automated build pipeline (`npm run build`).
-- **Database Migrations:** Version-controlled sequential SQL migrations stored under `supabase/migrations/` (from `0001_init.sql` up to `0021_reservations_and_returns.sql`; versions `0004`–`0006` were skipped historically).
+- **Database Migrations:** Version-controlled sequential SQL migrations stored under `supabase/migrations/` (from `0001_init.sql` up to `0049_customer_statement_view_opening_balance.sql`; versions `0004`–`0006` were skipped historically).
 - **Type Generation:** Continuous alignment with the database schema through the Supabase CLI (`supabase gen types typescript`).
 
 ---
@@ -961,12 +962,13 @@ Both Customer and Supplier statements use a chronological running balance model:
 
 | Account Type | Debit (مدين) | Credit (دائن) | Running Balance Formula |
 |---|---|---|---|
-| **Customer (Receivables)** | Credit Invoice (زيادة مديونية العميل) | Payments received / Down payment (سداد العميل) | $\text{Opening} + \sum (\text{Debit} - \text{Credit})$ |
+| **Customer (Receivables)** | Credit Invoice (زيادة مديونية العميل), opening balance | Payments received / Down payment (سداد العميل) | $\text{Opening} + \sum (\text{Debit} - \text{Credit})$ |
 | **Supplier (Payables)** | Payment to supplier (سداد للمورد) / payable-reducing purchase return (مرتجع يقلّل الدين) | Credit Purchase (فاتورة مشتريات آجل) | $\text{Opening} + \sum (\text{Credit} - \text{Debit})$ |
 
 - **Opening Balance (`رصيد أول المدة`)**:
   - Represents the account's historical balance before the filtered start date (`p_from`).
-  - Correctly calculated via the Postgres RPCs: [customer_statement](../supabase/migrations/0010_all_features_management.sql) (updated in [0013](../supabase/migrations/0013_simplify_suppliers.sql) and [0021](../supabase/migrations/0021_reservations_and_returns.sql)) and [supplier_statement](../supabase/migrations/0013_simplify_suppliers.sql).
+  - **Customers:** the stored `customers.opening_balance` is the amount the **customer has to pay us** (receivable/debit on their ledger), typically carried over from the old ERP. A positive value *increases* the running balance. `0047` briefly inverted this; `0048` restored the convention.
+  - Correctly calculated via the Postgres RPCs: [customer_statement](../supabase/migrations/0048_customer_opening_balance_debit.sql) (latest definition) and [supplier_statement](../supabase/migrations/0040_purchase_returns_hardening.sql) (latest definition).
 
 ---
 

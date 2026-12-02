@@ -11,6 +11,7 @@ export interface FormField {
   type?: FormFieldType
   required?: boolean
   placeholder?: string
+  help?: string
   dir?: 'rtl' | 'ltr'
   min?: number
   step?: string
@@ -216,6 +217,7 @@ export default function FormModal({
                     className="app-input"
                   />
                 )}
+                {field.help && <p className="mt-1 text-[11px] leading-5 text-slate-500">{field.help}</p>}
               </div>
             )
           })}

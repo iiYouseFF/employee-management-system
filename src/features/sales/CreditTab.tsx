@@ -18,6 +18,7 @@ import { useDatePreset } from '@/shared/hooks/useDatePreset'
 import {
   useCreditInvoices,
   useCustomers,
+  useCustomerLiveBalances,
 } from '@/features/sales/useInvoices'
 import { useProducts } from '@/features/products/useProducts'
 import {
@@ -61,14 +62,19 @@ function CreditInvoiceModal({
   )
 
   const save = useSaveCreditInvoice()
-  const { data: allCreditInvoices = [] } = useCreditInvoices()
+  const { data: liveBalances = [] } = useCustomerLiveBalances()
+  const liveById = useMemo(() => {
+    const map: Record<string, any> = {}
+    for (const row of liveBalances as any[]) map[String(row.customer_id)] = row
+    return map
+  }, [liveBalances])
 
-  // Live outstanding balance per customer (excluding the invoice being edited).
-  const balanceById: Record<string, number> = {}
-  for (const inv of allCreditInvoices as Record<string, unknown>[]) {
-    const id = String(inv.customer_id || '')
-    if (!id || inv.status === 'cancelled' || inv.id === invoice.id) continue
-    balanceById[id] = (balanceById[id] || 0) + Number(inv.remaining || 0)
+  const projectedBalance = (customerId: string, paidNow: number) => {
+    const live = liveById[customerId]
+    if (!live) return 0
+    const oldAmount = isEdit ? Number(invoice.amount || 0) : 0
+    const oldPaid = isEdit ? Number(invoice.paid || 0) : 0
+    return Number(live.live_balance || 0) - oldAmount + oldPaid + grandTotal - Number(paidNow || 0)
   }
 
   const [form, setForm] = useState({
@@ -164,7 +170,17 @@ function CreditInvoiceModal({
         payload.due_date = null
       }
       if (isEdit) payload.id = invoice.id
-      const savedId = await save.mutateAsync({ invoice: payload, lines: validLines })
+      let savedId: unknown
+      try {
+        savedId = await save.mutateAsync({ invoice: payload, lines: validLines })
+      } catch (err) {
+        const msg = (err as Error).message || ''
+        if (msg.includes('يتجاوز حد الائتمان') && confirm(`تجاوز حد الائتمان.\n\n${msg}\n\nهل تريد المتابعة كتجاوز مدير؟`)) {
+          savedId = await save.mutateAsync({ invoice: payload, lines: validLines, override: true })
+        } else {
+          throw err
+        }
+      }
       onSaved(
         finalStatus === 'draft'
           ? 'تم حفظ الفاتورة الآجلة كمسودة وحجز الكميات (Draft)'
@@ -184,13 +200,19 @@ function CreditInvoiceModal({
   const grandTotal = meaningfulLines.reduce((s, l) => s + (l.line_total || 0), 0)
   const itemCount = meaningfulLines.length
   const totalQty = meaningfulLines.reduce((s, l) => s + (Number(l.qty) || 0), 0)
-  const liveBalance = Number(balanceById[form.customer_id] || 0)
-  const customerOptions = toSearchableOptions(customers).map((option) => ({
-    ...option,
-    meta: balanceById[option.value]
-      ? <span className="font-bold font-num tabular-nums text-primary-700">المتبقي: <span dir="ltr">{formatMoney(balanceById[option.value])}</span></span>
-      : undefined,
-  }))
+  const liveRow = liveById[form.customer_id]
+  const liveBalance = Number(liveRow?.live_balance ?? 0)
+  const creditLimit = Number((customers.find((c) => c.id === form.customer_id) as any)?.credit_limit ?? liveRow?.credit_limit ?? 0)
+  const projected = projectedBalance(form.customer_id, Number(form.paid || 0))
+  const customerOptions = toSearchableOptions(customers).map((option) => {
+    const b = Number(liveById[option.value]?.live_balance ?? 0)
+    return {
+      ...option,
+      meta: b > 0
+        ? <span className="font-bold font-num tabular-nums text-primary-700">المتبقي: <span dir="ltr">{formatMoney(b)}</span></span>
+        : undefined,
+    }
+  })
 
   if (isEdit && linesLoading) {
     return (
@@ -287,9 +309,22 @@ function CreditInvoiceModal({
           </div>
           </div>
           {form.customer_id && (
-            <div className="rounded-xl border border-primary-100 bg-primary-50 px-3 py-2 text-xs font-bold text-primary-800 flex flex-wrap items-center justify-between gap-2">
-              <span>رصيد العميل الحالي (الآجل غير المسدد)</span>
-              <span className="num font-extrabold text-[13px]">{formatMoney(liveBalance)}</span>
+            <div className="rounded-xl border border-primary-100 bg-primary-50 px-3 py-2 text-xs font-bold text-primary-800 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>إجمالي رصيد العميل الحالي (افتتاحي + فواتير آجلة غير مسددة)</span>
+                <span className="num font-extrabold text-[13px]">{formatMoney(liveBalance)}</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-700">
+                <span>رصيد أول المدة المتبقي: <span className="num font-bold">{formatMoney(Number(liveRow?.remaining_opening_balance ?? 0))}</span></span>
+                <span>الرصيد المتوقع بعد هذه الفاتورة: <span className={`num font-bold ${creditLimit > 0 && projected > creditLimit ? 'text-rose-700' : 'text-primary-800'}`}>{formatMoney(projected)}</span></span>
+              </div>
+              {creditLimit > 0 && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]"><span>حد الائتمان</span><span className="num">{formatMoney(projected)} / {formatMoney(creditLimit)}</span></div>
+                  <div className="h-1.5 rounded-full bg-primary-100 overflow-hidden"><div className={`h-full rounded-full ${projected > creditLimit ? 'bg-rose-500' : 'bg-primary-600'}`} style={{ width: `${Math.min(100, (projected / creditLimit) * 100)}%` }} /></div>
+                  {projected > creditLimit && <div className="text-[11px] text-rose-700 font-bold">تجاوز حد الائتمان — يتطلب موافقة مدير عند الحفظ.</div>}
+                </div>
+              )}
             </div>
           )}
         </section>

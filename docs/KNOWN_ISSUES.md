@@ -3,9 +3,9 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0047_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0052_…` or later, never edit applied files)
 
-**Status (2026-11-30):** migrations through `0046_rep_direct_call_permission` are applied on the
+**Status (2026-12-02):** migrations through `0051_fix_credit_limit_lookup` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now
 recorded as applied in remote migration history (see `0043`), so its backfill must not be run.
 `0039` added manager-only supplier purchase returns with stock movements, ledger/KPI/cashflow
@@ -21,13 +21,15 @@ that implementation (statement isolation, ACLs, reference validation and `search
 statement ACLs (details below). `0041` added invoice-line units. `0042` performed the one-way production
 data reset described below. `0043` fixed the expenses audit trigger and repaired the `0038` history
 entry. `0044` re-applied the products catalog import after the reset, `0045` seeded the customers
-from `seed/customers_clean.xlsx`, and `0046` added the rep `call_customers` permission (see below).
-The next free remote number is `0047`.
+from `seed/customers_clean.xlsx`, `0046` added the rep `call_customers` permission; `0047`
+temporarily inverted the customer opening balance before `0048` restored the receivable
+convention; `0049` included that opening balance in the statements-list current receivable.
+`0050` unified the live receivable as `opening + confirmed credit invoices - down payments - all payments - credit-balance returns`, added `customers.credit_limit`, added `v_customer_live_balances`, made `v_credit_invoices`/`v_customer_statement`/`kpi_summary`/`receivables_aging` use that canonical balance, and added projected-balance credit-limit validation in `save_credit_invoice()`. `0051` fixed `v_customer_live_balances` to append `credit_limit` at the end (0050 accidentally omitted it, breaking the new validation lookup). The next free remote number is `0052`.
 
 **Migration filename note:** both applied migrations use the `0031_` prefix locally
 (`0031_unpaid_overdue_invoices.sql` and `0031_product_customer_breakdown_fix.sql`); the remote
 tracks them under distinct timestamp versions. They are applied files and must not be renamed;
-use `0047_` or later for the next remote migration. Never force-apply the local `0038` file after
+use `0052_` or later for the next remote migration. Never force-apply the local `0038` file after
 the `0042` reset; its history row now records it as applied. The products import file also uses
 the `0042_` prefix; see the duplicate-version hazard below.
 
@@ -125,6 +127,52 @@ normalizer falls back to the default (`true`) for a missing `call_customers`, so
 remain enabled. To fully revert, also revert the `call_customers` key/group/default in
 `src/features/reps/repPermissions.ts` and have clients refresh, or set the key to `false` for all
 reps instead of deleting it. Do not edit the applied migration file itself.
+
+### Customer opening balance convention (`0047` → `0048`, applied 2026-12-01)
+
+`0047` briefly negated the stored `customers.opening_balance` in `public.customer_statement()`.
+Business clarification reversed that: the opening balance is the amount the **customer has to pay
+us** (receivable/debit on their ledger), usually carried over from the old ERP, so a positive value
+must *increase* the running balance. Applied `0048` restores the pre-`0047` opening CTE
+(`Opening + SUM(debit - credit)`). Nothing else changed: signature, return shape, opening-row date,
+tenant/rep scope guards, `SECURITY DEFINER`, `search_path = public, pg_temp`, and grants are intact.
+
+Only one customer has a non-zero value. The audit trail shows the manager set `FLAIR`
+(`83a6dec7-fb21-4154-b9b2-4b47a723064a`) to `+71819.06` in the UI at 13:11:59 UTC, after an earlier
+`-71819.00` state; `0048`'s guarded UPDATE (matching only `-71819.00`) therefore affected **zero
+rows**. Live verification: stored `71819.06` → statement opening balance `71819.06`. No other
+customer row was touched and the migration rewrote no data. There is no live SQL outside
+`customer_statement()` that uses customer `opening_balance` — KPI, receivables and payables RPCs
+derive from invoices/payments/supplier balances — so those were not touched (historical migrations
+and the seed rollback script still reference the column). Supplier opening balances keep their
+existing convention; `v_customer_statement` has no separate opening-balance column (its `remaining`
+includes it after `0049`). No signature change, so generated types were not regenerated. `EXECUTE` remains `authenticated`/`service_role` only
+(anon/PUBLIC revoked), and migration history records `0047` then `0048`.
+
+Rollback: recreate `public.customer_statement` from `0047_customer_opening_balance_credit.sql`
+(negated opening term). Do not edit the applied migration files themselves.
+
+### Statements-list balance includes opening balance (`0049`, applied 2026-12-01)
+
+`public.v_customer_statement` is the source for the `كشف أرصدة وحسابات العملاء المجمعة` list and its
+`إجمالي الرصيد المتبقي` KPI. Its `remaining` column previously computed only
+`credit_tot − (pay_tot + paid_tot)`, so a customer with just an opening balance showed `0` and a
+`مسدد` badge. `0049` recreates the view with the same nine columns, order, types and
+`security_invoker = true`, changing only `remaining` to:
+
+`COALESCE(c.opening_balance, 0) + credit_tot − (pay_tot + paid_tot)`
+
+Live verification: FLAIR (`83a6dec7-fb21-4154-b9b2-4b47a723064a`) went from `remaining = 0` to
+`71819.06`, matching `customer_statement()`. New credit invoices raise `remaining` automatically
+via the existing `credit_tot` aggregate; cash invoices remain paid-immediately and do not affect it.
+No schema, RLS or data change; generated types were not regenerated. Note that the historical
+comment in applied `0008_allocate_unlinked_payments.sql` claiming `sum(v_credit_invoices.remaining)`
+matches this view's `remaining` no longer holds — the two now differ by the total customer opening
+balance, which is intended.
+
+Rollback: recreate `public.v_customer_statement` from
+`0007_fix_customer_statement_view.sql` (drop the opening balance term from `remaining`). Do not
+edit the applied migration file itself.
 
 ### Supplier purchase returns hardening (`0040`, applied 2026-11-28)
 

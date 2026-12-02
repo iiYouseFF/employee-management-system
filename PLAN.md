@@ -403,3 +403,18 @@ same invoice from that view.
 - [x] Commit, push and Vercel READY (commit `3afc40a`, deployment `dpl_8FSRBwCcGBKDSyYWDVjD7ooRJUFN`,
       aliased to https://tawreed-zeta.vercel.app)
 - [ ] Authenticated in-app QA (still blocked: no credentials supplied)
+## 2026-12-02 - Unified customer opening balance (approved Option A)
+
+### Goal
+Make `customers.opening_balance` (receivable, positive = customer owes) part of the canonical live balance everywhere, with credit-limit enforcement.
+
+### Delivered
+- `0050_customer_opening_balance_ledger.sql`: `customers.credit_limit` (0=unlimited), `v_customer_live_balances` canonical view, `v_credit_invoices` applies unlinked payments after opening balance then FIFO to invoices and subtracts credit-balance returns once, `v_customer_statement` remaining uses canonical live balance and exposes opening/remaining_opening/credit_returns, `kpi_summary` receivables include live balance without counting opening as income/sales, `receivables_aging` puts remaining opening in 90+ bucket, `save_credit_invoice` validates projected live balance with manager override.
+- `0051_fix_credit_limit_lookup.sql`: appended `credit_limit` to `v_customer_live_balances` (fix for 0050 column-order bug).
+- UI: CustomersTab opening-balance label/helper + current due; PaymentsTab opening/invoice/total breakdown + general opening-balance payment option + full settle; CreditTab live balance/projected/limit meter + override confirm; FormModal field help.
+- Types/hooks updated; React Query invalidations include `customer-live-balances`, `kpi-summary`, statement queries.
+
+### Verification
+- `npm run typecheck` PASS
+- `npm run lint` PASS (pre-existing warnings only)
+- `npm run build` PASS

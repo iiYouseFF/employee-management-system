@@ -25,10 +25,23 @@ export function useCustomers(repFilter?: string) {
   })
 }
 
+export function useCustomerLiveBalances() {
+  return useQuery({
+    queryKey: ['customer-live-balances'],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('v_customer_live_balances')
+        .select('*')
+      if (error) throw error
+      return data || []
+    },
+  })
+}
+
 export function useUpsertCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ name, phone, representative_id, representative_name, opening_balance }: { name: string, phone?: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput }) => {
+    mutationFn: async ({ name, phone, representative_id, representative_name, opening_balance, credit_limit }: { name: string, phone?: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
       const tenantId = await getTenantId()
       const { data, error } = await supabase
         .from('customers')
@@ -38,6 +51,7 @@ export function useUpsertCustomer() {
           representative_id: representative_id || null,
           representative_name: representative_name || null,
           opening_balance: parseMoneyInput(opening_balance),
+          credit_limit: parseMoneyInput(credit_limit),
           owner_id: tenantId,
         })
         .select()
@@ -47,9 +61,12 @@ export function useUpsertCustomer() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['customers'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-live-balances'] })
       queryClient.invalidateQueries({ queryKey: ['unpaid-credit-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['invoice-details'] })
       queryClient.invalidateQueries({ queryKey: ['customer_statement'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-statement-cumulative'] })
+      queryClient.invalidateQueries({ queryKey: ['kpi-summary'] })
     },
   })
 }
@@ -57,7 +74,7 @@ export function useUpsertCustomer() {
 export function useUpdateCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ id, name, phone, representative_id, representative_name, opening_balance }: { id: string, name: string, phone: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput }) => {
+    mutationFn: async ({ id, name, phone, representative_id, representative_name, opening_balance, credit_limit }: { id: string, name: string, phone: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
       const trimmedPhone = String(phone || '').trim()
       if (!trimmedPhone) throw new Error('رقم هاتف العميل مطلوب')
       const { data, error } = await supabase
@@ -68,6 +85,7 @@ export function useUpdateCustomer() {
           representative_id: representative_id || null,
           representative_name: representative_name || null,
           opening_balance: parseMoneyInput(opening_balance),
+          credit_limit: parseMoneyInput(credit_limit),
         })
         .eq('id', id)
         .select()
@@ -77,9 +95,12 @@ export function useUpdateCustomer() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['customers'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-live-balances'] })
       queryClient.invalidateQueries({ queryKey: ['unpaid-credit-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['invoice-details'] })
       queryClient.invalidateQueries({ queryKey: ['customer_statement'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-statement-cumulative'] })
+      queryClient.invalidateQueries({ queryKey: ['kpi-summary'] })
     },
   })
 }
@@ -211,6 +232,10 @@ export function useAddPayment() {
       queryClient.invalidateQueries({ queryKey: ['credit_invoices'] })
       queryClient.invalidateQueries({ queryKey: ['unpaid-credit-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['invoice-details'] })
+      queryClient.invalidateQueries({ queryKey: ['customer_statement'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-statement-cumulative'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-live-balances'] })
+      queryClient.invalidateQueries({ queryKey: ['kpi-summary'] })
     },
   })
 }
@@ -233,6 +258,10 @@ export function useUpdatePayment() {
       queryClient.invalidateQueries({ queryKey: ['credit_invoices'] })
       queryClient.invalidateQueries({ queryKey: ['unpaid-credit-invoices'] })
       queryClient.invalidateQueries({ queryKey: ['invoice-details'] })
+      queryClient.invalidateQueries({ queryKey: ['customer_statement'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-statement-cumulative'] })
+      queryClient.invalidateQueries({ queryKey: ['customer-live-balances'] })
+      queryClient.invalidateQueries({ queryKey: ['kpi-summary'] })
     },
   })
 }
