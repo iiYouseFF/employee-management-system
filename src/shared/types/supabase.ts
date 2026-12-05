@@ -281,6 +281,7 @@ export type Database = {
       }
       customers: {
         Row: {
+          address: string | null
           created_at: string
           credit_limit: number
           id: string
@@ -292,6 +293,7 @@ export type Database = {
           representative_name: string | null
         }
         Insert: {
+          address?: string | null
           created_at?: string
           credit_limit?: number
           id?: string
@@ -303,6 +305,7 @@ export type Database = {
           representative_name?: string | null
         }
         Update: {
+          address?: string | null
           created_at?: string
           credit_limit?: number
           id?: string

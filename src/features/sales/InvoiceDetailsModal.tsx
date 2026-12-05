@@ -23,6 +23,7 @@ const CSV_HEADERS = [
   'التاريخ',
   'العميل',
   'الهاتف',
+  'العنوان',
   'المندوب',
   'الصنف',
   'الوحدة',
@@ -98,6 +99,7 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
       'التاريخ': displayDate(data.date),
       'العميل': data.customer_name,
       'الهاتف': data.customer_phone || '-',
+      'العنوان': data.customer_address || '-',
       'المندوب': data.rep_name,
       'إجمالي الفاتورة': money(data.amount),
       'المدفوع': money(data.total_paid),
@@ -215,6 +217,7 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
           <section className="grid grid-cols-1 gap-3 rounded-2xl border border-[#cfe0f2] bg-[#f0f6fc] p-3.5 sm:grid-cols-2 lg:grid-cols-3">
             <Info label="العميل" value={details.customer_name} />
             <Info label="الهاتف" value={details.customer_phone || 'غير مسجل'} dir="ltr" />
+            <Info label="العنوان" value={details.customer_address || 'غير مسجل'} />
             <Info label="المندوب" value={details.rep_name} />
             <Info label="تاريخ الفاتورة" value={displayDate(details.date)} />
             {invoiceType === 'credit' && <Info label="تاريخ الاستحقاق" value={displayDate(details.due_date)} />}

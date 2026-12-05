@@ -275,7 +275,7 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
       {/* Header & Controls (Hidden when printing) */}
       <PageHeader
         title="قائمة الأسعار والكتالوج المعتمد"
-        count={`${filteredProducts.length} صنف`}
+        count={`${catalogProducts.length} صنف`}
         actions={
           <>
             {canExportPrint && (
@@ -410,8 +410,8 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
                   </td>
                   <td className="text-center text-slate-600 text-xs">{resolveProductUnit(p.unit)}</td>
                   <td className="text-center">
-                    <span className={`badge text-xs ${p.is_active ? 'badge-success' : 'badge-neutral'}`}>
-                      {p.is_active ? 'نشط' : 'غير نشط'}
+                    <span className={`badge text-xs ${p.is_active !== false ? 'badge-success' : 'badge-neutral'}`}>
+                      {p.is_active !== false ? 'نشط' : 'غير نشط'}
                     </span>
                   </td>
                   <td className="text-center font-mono font-extrabold text-base text-primary-800 whitespace-nowrap">
@@ -438,13 +438,16 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
                             onClick={() => void handleToggleActive(p)}
                             disabled={updateProduct.isPending && updateProduct.variables?.id === p.id}
                             className={`app-btn app-btn-sm app-btn-ghost text-xs ${
-                              p.is_active
+                              p.is_active !== false
                                 ? 'text-amber-700 hover:border-amber-400 hover:bg-amber-50'
                                 : 'text-emerald-700 hover:border-emerald-400 hover:bg-emerald-50'
-                            }`}
-                            title={p.is_active ? 'تعطيل الصنف' : 'تفعيل الصنف'}
+                            } ${updateProduct.isPending && updateProduct.variables?.id === p.id ? 'opacity-50' : ''}`}
+                            title={p.is_active !== false ? 'تعطيل الصنف' : 'تفعيل الصنف'}
+                            aria-label={p.is_active !== false ? 'تعطيل الصنف' : 'تفعيل الصنف'}
                           >
-                            {p.is_active ? 'تعطيل' : 'تفعيل'}
+                            {updateProduct.isPending && updateProduct.variables?.id === p.id
+                              ? '...'
+                              : p.is_active !== false ? 'تعطيل' : 'تفعيل'}
                           </button>
                           <button
                             onClick={() => openModal(p)}
@@ -459,7 +462,8 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
                                 await deleteProduct.mutateAsync(p.id)
                               }
                             }}
-                            className="app-btn app-btn-sm app-btn-ghost text-xs text-rose-600 hover:bg-rose-50 hover:border-rose-300"
+                            disabled={deleteProduct.isPending}
+                            className="app-btn app-btn-sm app-btn-ghost text-xs text-rose-600 hover:bg-rose-50 hover:border-rose-300 disabled:opacity-50"
                             title="حذف الصنف من القائمة"
                           >
                             حذف
@@ -529,8 +533,8 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
 
               {/* Badges: Category, Unit, SKU */}
               <div className="flex items-center gap-1.5 flex-wrap text-xs pt-1 border-t border-border/40">
-                <span className={`badge text-xs ${p.is_active ? 'badge-success' : 'badge-neutral'}`}>
-                  {p.is_active ? 'نشط' : 'غير نشط'}
+                <span className={`badge text-xs ${p.is_active !== false ? 'badge-success' : 'badge-neutral'}`}>
+                  {p.is_active !== false ? 'نشط' : 'غير نشط'}
                 </span>
                 {p.category && (
                   <span className="badge badge-neutral text-xs">
@@ -561,12 +565,16 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
                       onClick={() => void handleToggleActive(p)}
                       disabled={updateProduct.isPending && updateProduct.variables?.id === p.id}
                       className={`app-btn app-btn-sm app-btn-ghost text-xs ${
-                        p.is_active
+                        p.is_active !== false
                           ? 'text-amber-700 hover:border-amber-400 hover:bg-amber-50'
                           : 'text-emerald-700 hover:border-emerald-400 hover:bg-emerald-50'
-                      }`}
+                      } ${updateProduct.isPending && updateProduct.variables?.id === p.id ? 'opacity-50' : ''}`}
+                      title={p.is_active !== false ? 'تعطيل الصنف' : 'تفعيل الصنف'}
+                      aria-label={p.is_active !== false ? 'تعطيل الصنف' : 'تفعيل الصنف'}
                     >
-                      {p.is_active ? 'تعطيل' : 'تفعيل'}
+                      {updateProduct.isPending && updateProduct.variables?.id === p.id
+                        ? '...'
+                        : p.is_active !== false ? 'تعطيل' : 'تفعيل'}
                     </button>
                     <button
                       onClick={() => openModal(p)}
@@ -580,7 +588,8 @@ export default function ProductsTab({ isReadOnly = false }: ProductsTabProps) {
                           await deleteProduct.mutateAsync(p.id)
                         }
                       }}
-                      className="app-btn app-btn-sm app-btn-ghost text-xs text-rose-600 hover:bg-rose-50 hover:border-rose-300"
+                      disabled={deleteProduct.isPending}
+                      className="app-btn app-btn-sm app-btn-ghost text-xs text-rose-600 hover:bg-rose-50 hover:border-rose-300 disabled:opacity-50"
                     >
                       حذف
                     </button>

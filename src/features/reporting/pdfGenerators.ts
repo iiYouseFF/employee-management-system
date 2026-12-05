@@ -982,6 +982,7 @@ export interface InvoicePdfInput {
   due_date?: string | null
   customer_name: string
   customer_phone?: string | null
+  customer_address?: string | null
   rep_name?: string | null
   amount: number
   down_payment?: number
@@ -1005,6 +1006,7 @@ export function buildInvoicePdfHtml({
   due_date,
   customer_name,
   customer_phone,
+  customer_address,
   rep_name,
   amount,
   down_payment = 0,
@@ -1153,7 +1155,7 @@ export function buildInvoicePdfHtml({
       { label: 'تاريخ الإصدار', value: fmtDate(date) },
       ...(isCredit ? [{ label: 'تاريخ الاستحقاق', value: fmtDate(due_date) }] : []),
     ],
-    entityTitle: `العميل: ${customer_name} — هاتف: ${customer_phone || 'غير مسجل'}`,
+    entityTitle: `العميل: ${customer_name} — هاتف: ${customer_phone || 'غير مسجل'}${customer_address ? ` — العنوان: ${customer_address}` : ''}`,
     entitySubtitle: `المندوب: ${rep_name || '-'}`,
     bodyHtml,
     notes: notes || (!lines.length ? item : null) || undefined,
@@ -1479,6 +1481,8 @@ export interface StockCountRow {
   current_stock: number
   /** Shelf order from the products table; used to walk the warehouse systematically. */
   sort_order?: number | null
+  /** Whether the product is active; used only to label the sheet correctly. */
+  is_active?: boolean | null
 }
 
 export interface StockCountReportInput {
@@ -1539,6 +1543,13 @@ export function buildStockCountReportHtml({
   const uncategorized = t(lang, 'بدون تصنيف', 'Uncategorized')
   const allLabel = t(lang, 'الكل', 'All')
   const categoryLabel = !categoryFilter || categoryFilter === 'all' ? allLabel : categoryFilter
+  const onlyInactive = rows.length > 0 && rows.every((r) => r.is_active === false)
+  const countLabel = onlyInactive
+    ? t(lang, 'عدد الأصناف غير النشطة', 'Inactive products')
+    : t(lang, 'عدد الأصناف النشطة', 'Active products')
+  const countTotalLabel = onlyInactive
+    ? t(lang, 'إجمالي الأصناف غير النشطة', 'Total inactive products')
+    : t(lang, 'إجمالي الأصناف النشطة', 'Total active products')
 
   const sortedRows = rows.slice().sort((a, b) => {
     const catA = a.category?.trim() || uncategorized
@@ -1579,7 +1590,7 @@ export function buildStockCountReportHtml({
     .join('')
 
   const emptyRow = `<tr><td colspan="7"><div class="pdf-empty">${esc(
-    t(lang, 'لا توجد أصناف نشطة مطابقة', 'No active products match the selected filters')
+    t(lang, 'لا توجد أصناف مطابقة للفلاتر المختارة', 'No products match the selected filters')
   )}</div></td></tr>`
 
   const headHtml = [
@@ -1624,14 +1635,14 @@ export function buildStockCountReportHtml({
     docBadge: t(lang, 'كشف جرد المخزن الفعلي', 'Physical Stock Count Sheet'),
     meta: [
       { label: t(lang, 'التصنيف', 'Category'), value: categoryLabel },
-      { label: t(lang, 'عدد الأصناف النشطة', 'Active products'), value: formatNumber(rows.length) },
+      { label: countLabel, value: formatNumber(rows.length) },
       {
         label: t(lang, 'تاريخ الإصدار', 'Issued on'),
         value: new Date().toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-US'),
       },
     ],
     entityTitle: `${t(lang, 'التصنيف', 'Category')}: ${categoryLabel}`,
-    entitySubtitle: `${t(lang, 'إجمالي الأصناف النشطة', 'Total active products')}: ${formatNumber(rows.length)}`,
+    entitySubtitle: `${countTotalLabel}: ${formatNumber(rows.length)}`,
     bodyHtml,
     footerStamp: t(lang, 'كشف جرد صادر من النظام', 'Stock count sheet issued by the system'),
     dir,

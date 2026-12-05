@@ -41,13 +41,14 @@ export function useCustomerLiveBalances() {
 export function useUpsertCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ name, phone, representative_id, representative_name, opening_balance, credit_limit }: { name: string, phone?: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
+    mutationFn: async ({ name, phone, address, representative_id, representative_name, opening_balance, credit_limit }: { name: string, phone?: string, address?: string | null, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
       const tenantId = await getTenantId()
       const { data, error } = await supabase
         .from('customers')
         .insert({
           name,
           phone: phone || '',
+          address: address?.trim() || null,
           representative_id: representative_id || null,
           representative_name: representative_name || null,
           opening_balance: parseMoneyInput(opening_balance),
@@ -74,7 +75,7 @@ export function useUpsertCustomer() {
 export function useUpdateCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ id, name, phone, representative_id, representative_name, opening_balance, credit_limit }: { id: string, name: string, phone: string, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
+    mutationFn: async ({ id, name, phone, address, representative_id, representative_name, opening_balance, credit_limit }: { id: string, name: string, phone: string, address?: string | null, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
       const trimmedPhone = String(phone || '').trim()
       if (!trimmedPhone) throw new Error('رقم هاتف العميل مطلوب')
       const { data, error } = await supabase
@@ -82,6 +83,7 @@ export function useUpdateCustomer() {
         .update({
           name,
           phone: trimmedPhone,
+          address: address?.trim() || null,
           representative_id: representative_id || null,
           representative_name: representative_name || null,
           opening_balance: parseMoneyInput(opening_balance),
@@ -349,6 +351,7 @@ export interface InvoiceDetails {
   due_date: string | null
   customer_name: string
   customer_phone: string | null
+  customer_address: string | null
   rep_name: string
   amount: number
   down_payment: number
@@ -384,8 +387,8 @@ export async function fetchInvoiceDetails(
   invoiceType: InvoiceType
 ): Promise<InvoiceDetails | null> {
   const headerSelect = invoiceType === 'cash'
-    ? 'id,date,invoice_no,amount,status,notes,item,customer_id,rep_id,customers(name,phone),reps(name)'
-    : 'id,date,invoice_no,amount,status,item,due_date,paid,customer_id,rep_id,customers(name,phone),reps(name)'
+    ? 'id,date,invoice_no,amount,status,notes,item,customer_id,rep_id,customers(name,phone,address),reps(name)'
+    : 'id,date,invoice_no,amount,status,item,due_date,paid,customer_id,rep_id,customers(name,phone,address),reps(name)'
 
   const { data: headerRow, error: headerError } = await supabase
     .from(invoiceType === 'cash' ? 'cash_invoices' : 'credit_invoices')
@@ -499,6 +502,7 @@ export async function fetchInvoiceDetails(
     due_date: header.due_date ? String(header.due_date) : null,
     customer_name: customer.name ? String(customer.name) : '-',
     customer_phone: customer.phone ? String(customer.phone) : null,
+    customer_address: customer.address ? String(customer.address) : null,
     rep_name: rep.name ? String(rep.name) : '-',
     amount,
     down_payment: downPayment,
@@ -521,3 +525,4 @@ export function useInvoiceDetails(invoiceId: string | null, invoiceType: Invoice
     queryFn: () => invoiceId ? fetchInvoiceDetails(invoiceId, invoiceType) : Promise.resolve(null),
   })
 }
+

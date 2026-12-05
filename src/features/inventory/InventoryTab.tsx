@@ -516,20 +516,23 @@ export default function InventoryTab({
   }, [products])
 
   const stockCountRows = useMemo(() => {
-    const source = stockCountScope === 'filtered' ? filteredStock : stock
-    const respectsStatusFilter = stockCountScope === 'filtered' && statusFilter !== 'all'
-    return source
-      .filter((row: ProductStockRow) => (respectsStatusFilter ? true : row.is_active !== false))
-      .map((row: ProductStockRow) => ({
-        name_ar: row.name_ar,
-        name_en: row.name_en,
-        sku: row.sku,
-        category: row.category,
-        unit: row.unit,
-        current_stock: Number(row.on_hand) || 0,
-        sort_order: productSortOrderById.get(row.product_id) ?? null,
-      }))
-  }, [stockCountScope, stock, filteredStock, productSortOrderById, statusFilter])
+    // "Filtered" mirrors the on-screen list exactly (all active filters, incl. status);
+    // "All" is the full active-product list for a complete warehouse count.
+    const source =
+      stockCountScope === 'filtered'
+        ? filteredStock
+        : stock.filter((row: ProductStockRow) => row.is_active !== false)
+    return source.map((row: ProductStockRow) => ({
+      name_ar: row.name_ar,
+      name_en: row.name_en,
+      sku: row.sku,
+      category: row.category,
+      unit: row.unit,
+      current_stock: Number(row.on_hand) || 0,
+      sort_order: productSortOrderById.get(row.product_id) ?? null,
+      is_active: row.is_active,
+    }))
+  }, [stockCountScope, stock, filteredStock, productSortOrderById])
   const stockCountCategory = stockCountScope === 'filtered' ? filterCategory : 'all'
 
   const totalStockValue = useMemo(
@@ -660,11 +663,7 @@ export default function InventoryTab({
 
   const handlePrintStockCount = async () => {
     if (!stockCountRows.length) {
-      showToast(
-        stockCountScope === 'filtered' && statusFilter === 'inactive'
-          ? 'لا توجد أصناف غير نشطة مطابقة للطباعة'
-          : 'لا توجد أصناف مطابقة لطباعة كشف الجرد'
-      )
+      showToast('لا توجد أصناف مطابقة لطباعة كشف الجرد')
       return false
     }
     const paperSize = await promptForSize()
@@ -676,11 +675,7 @@ export default function InventoryTab({
 
   const handleShareStockCount = async () => {
     if (!stockCountRows.length) {
-      showToast(
-        stockCountScope === 'filtered' && statusFilter === 'inactive'
-          ? 'لا توجد أصناف غير نشطة مطابقة للمشاركة'
-          : 'لا توجد أصناف مطابقة لمشاركة كشف الجرد'
-      )
+      showToast('لا توجد أصناف مطابقة لمشاركة كشف الجرد')
       return
     }
     setSharingStockCount(true)
@@ -961,7 +956,11 @@ export default function InventoryTab({
             loading={loadingStock}
             error={stockError || productsError ? 'تعذّر تحميل بيانات المخزون.' : undefined}
             hasData={filteredStock.length > 0}
-            empty="لا توجد منتجات مطابقة للفلاتر المختارة"
+            empty={
+              search.trim() || filterCategory !== 'all' || balanceFilter !== 'all' || statusFilter !== 'all'
+                ? 'لا توجد منتجات مطابقة للفلاتر المختارة'
+                : 'لا توجد منتجات في المخزون'
+            }
             table={(
               <div className="overflow-x-auto rounded-2xl border border-border shadow-sm">
                 <table className="app-table">
@@ -1005,7 +1004,7 @@ export default function InventoryTab({
                                   {row.sku}
                                 </span>
                               )}
-                              {!row.is_active && (
+                              {row.is_active === false && (
                                 <span className="badge badge-neutral text-[10px]">غير نشط</span>
                               )}
                             </div>
@@ -1188,7 +1187,7 @@ export default function InventoryTab({
                         {row.sku}
                       </span>
                     )}
-                    {!row.is_active && (
+                    {row.is_active === false && (
                       <span className="badge badge-neutral text-xs">غير نشط</span>
                     )}
                     {row.alert_status === 'out_of_stock' && (
@@ -1311,7 +1310,11 @@ export default function InventoryTab({
             loading={loadingStock}
             error={stockError ? 'تعذّر تحميل بيانات المخزون.' : undefined}
             hasData={alertProducts.length > 0}
-            empty="لا توجد أي تنبيهات حالياً في هذا القسم. جميع المنتجات بحالة ممتازة!"
+            empty={
+              alertFilter === 'all'
+                ? 'لا توجد أي تنبيهات حالياً. جميع المنتجات النشطة بحالة ممتازة!'
+                : 'لا توجد تنبيهات مطابقة لهذا النوع حالياً'
+            }
             table={(
               <div className="overflow-x-auto rounded-2xl border border-border shadow-sm">
                 <table className="app-table">
@@ -1341,7 +1344,7 @@ export default function InventoryTab({
                                   {row.sku}
                                 </span>
                               )}
-                              {!row.is_active && (
+                              {row.is_active === false && (
                                 <span className="badge badge-neutral text-[10px]">غير نشط</span>
                               )}
                             </div>
@@ -1434,7 +1437,7 @@ export default function InventoryTab({
                     <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
                       {row.category && <span className="text-[11px] text-slate-500">{row.category}</span>}
                       {row.sku && <span className="text-[10px] font-mono text-slate-400">{row.sku}</span>}
-                      {!row.is_active && (
+                      {row.is_active === false && (
                         <span className="badge badge-neutral text-[10px]">غير نشط</span>
                       )}
                     </div>

@@ -14,6 +14,7 @@ export function buildInvoicePdfInput(
     due_date: details.due_date,
     customer_name: details.customer_name,
     customer_phone: details.customer_phone,
+    customer_address: details.customer_address,
     rep_name: details.rep_name,
     amount: details.amount,
     down_payment: details.down_payment,
