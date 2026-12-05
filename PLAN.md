@@ -446,7 +446,7 @@ stock displayed across catalog, invoice entry, inventory and A5 PDFs.
 - [x] Line totals and stock reservations use base units; over-sale validation uses conversion
 - [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
 - [x] Reviewer pass on the diff
-- [ ] Push and Vercel READY
+- [x] Push and Vercel READY (deployed with the search work in commit `64e5b2c`; production `READY`)
 - [ ] Authenticated in-app RTL/LTR + 375px QA (credentials not supplied)
 ## 2026-12-02 - Unified customer opening balance (approved Option A)
 
