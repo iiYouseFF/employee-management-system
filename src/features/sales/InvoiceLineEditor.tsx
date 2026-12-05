@@ -1,23 +1,35 @@
 ﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Product } from '@/features/products/useProducts'
-import { formatNumber } from '@/shared/lib/format'
+import { formatNumber, formatPackagedStock, fromPiastres, toPiastres } from '@/shared/lib/format'
 import SearchableSelect from '@/shared/ui/SearchableSelect'
 import { toSearchableOptions } from '@/shared/ui/searchableSelectUtils'
 import { isEmptyPlaceholderInvoiceLine } from '@/features/sales/invoiceLineUtils'
 import { LOW_STOCK_THRESHOLD } from '@/shared/lib/stockThresholds'
-import { productUnitOptions, resolveProductUnit } from '@/shared/lib/productUnits'
+import {
+  productUnitOptions,
+  resolveProductUnit,
+  packageSelectorLabel,
+  singleUnitSelectorLabel,
+} from '@/shared/lib/productUnits'
+
+export type SoldUnitType = 'unit' | 'package'
 
 export interface LineItem {
   /** temporary client-side key */
   _key: string
   product_id: string
   product_name: string
+  /** Display label for the chosen selling unit (package or single unit). */
   unit: string
   unit_price: number
   qty: number
   line_total: number
-  /** on-hand stock for this product — shown as hint */
+  /** on-hand stock for this product — shown as hint (base units) */
   on_hand?: number
+  /** Whether the line sells a full package or a single base unit. */
+  sold_unit_type: SoldUnitType
+  /** Base units per sold unit (1 for single units). */
+  conversion_factor: number
 }
 
 interface InvoiceLineEditorProps {
@@ -43,11 +55,38 @@ function createEmptyInvoiceLine(): LineItem {
     unit_price: 0,
     qty: 1,
     line_total: 0,
+    sold_unit_type: 'unit',
+    conversion_factor: 1,
   }
 }
 
 function isMeaningfulInvoiceLine(line: LineItem): boolean {
   return Boolean(line.product_id) && Number(line.qty) > 0
+}
+
+function productHasPackage(product?: Product | null): boolean {
+  return Boolean(product?.has_package) && Number(product?.units_per_package) > 1
+}
+
+function conversionFor(product: Product | undefined, type: SoldUnitType): number {
+  if (!product) return 1
+  return productHasPackage(product) && type === 'package' ? Number(product.units_per_package) : 1
+}
+
+function unitLabelFor(product: Product, type: SoldUnitType): string {
+  if (productHasPackage(product) && type === 'package') {
+    return String(product.package_unit || '').trim() || 'كرتونة'
+  }
+  return resolveProductUnit(product.unit)
+}
+
+function unitPriceFor(product: Product, type: SoldUnitType): number {
+  if (productHasPackage(product) && type === 'package') {
+    const packagePrice = Number(product.package_price) || 0
+    if (packagePrice > 0) return packagePrice
+    return fromPiastres(Math.round(toPiastres(product.price) * Number(product.units_per_package)))
+  }
+  return Number(product.price) || 0
 }
 
 export default function InvoiceLineEditor({
@@ -64,6 +103,12 @@ export default function InvoiceLineEditor({
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const pendingFocusKey = useRef<string | null>(null)
 
+  const productById = useMemo(() => {
+    const map: Record<string, Product> = {}
+    for (const product of products) map[product.id] = product
+    return map
+  }, [products])
+
   useEffect(() => {
     if (initialLines && initialLines.length > 0) {
       setLines((prev) => {
@@ -73,6 +118,7 @@ export default function InvoiceLineEditor({
             p._key === initialLines[idx]._key &&
             p.product_id === initialLines[idx].product_id &&
             p.unit === initialLines[idx].unit &&
+            p.sold_unit_type === initialLines[idx].sold_unit_type &&
             p.qty === initialLines[idx].qty &&
             p.unit_price === initialLines[idx].unit_price
         )
@@ -111,13 +157,18 @@ export default function InvoiceLineEditor({
       if (field === 'product_id') {
         const prod = products.find((p) => p.id === value)
         if (prod) {
+          const type: SoldUnitType = productHasPackage(prod) ? 'package' : 'unit'
           updated.product_name = prod.name_ar
-          updated.unit = resolveProductUnit(prod.unit)
-          updated.unit_price = Number(prod.price) || 0
+          updated.sold_unit_type = type
+          updated.conversion_factor = conversionFor(prod, type)
+          updated.unit = unitLabelFor(prod, type)
+          updated.unit_price = unitPriceFor(prod, type)
           updated.on_hand = stockMap[prod.id] ?? 0
         } else {
           updated.product_name = ''
           updated.unit = ''
+          updated.sold_unit_type = 'unit'
+          updated.conversion_factor = 1
           updated.unit_price = 0
           updated.on_hand = 0
         }
@@ -132,6 +183,28 @@ export default function InvoiceLineEditor({
       pendingFocusKey.current = key
     }
 
+    notify(next)
+  }
+
+  const setUnitType = (key: string, type: SoldUnitType) => {
+    const idx = lines.findIndex((line) => line._key === key)
+    if (idx === -1) return
+    const line = lines[idx]
+    const prod = productById[line.product_id]
+    if (!prod) return
+
+    const next = lines.map((current) => {
+      if (current._key !== key) return current
+      const updated: LineItem = {
+        ...current,
+        sold_unit_type: type,
+        conversion_factor: conversionFor(prod, type),
+        unit: unitLabelFor(prod, type),
+        unit_price: unitPriceFor(prod, type),
+      }
+      updated.line_total = (Number(updated.qty) || 0) * (Number(updated.unit_price) || 0)
+      return updated
+    })
     notify(next)
   }
 
@@ -181,12 +254,23 @@ export default function InvoiceLineEditor({
 
       <div className="space-y-2">
         {lines.map((line, index) => {
+          const selectedProduct = productById[line.product_id]
           const onHand = line.on_hand ?? stockMap[line.product_id] ?? 0
           const qty = Number(line.qty) || 0
+          const conversion = Number(line.conversion_factor) || 1
+          const baseQty = Math.round(qty * conversion * 10000) / 10000
           const selected = Boolean(line.product_id)
-          const insufficient = selected && qty > onHand
+          const insufficient = selected && baseQty > onHand
           const outOfStock = selected && onHand <= 0
           const lowStock = selected && !outOfStock && (insufficient || onHand <= LOW_STOCK_THRESHOLD)
+          const stockLabel = selected
+            ? formatPackagedStock(onHand, {
+                hasPackage: selectedProduct?.has_package,
+                packageUnit: selectedProduct?.package_unit,
+                unitsPerPackage: selectedProduct?.units_per_package,
+                baseUnit: selectedProduct?.unit,
+              })
+            : ''
 
           const rowTone = outOfStock
             ? 'border-red-300 bg-red-50/70'
@@ -210,29 +294,57 @@ export default function InvoiceLineEditor({
                     clearable={false}
                     placeholder="— اختر منتجاً —"
                     searchPlaceholder="ابحث باسم المنتج أو SKU..."
-                    renderOption={(option) => (
-                      <span className="flex items-center justify-between gap-2 w-full">
-                        <span className="truncate text-xs">{option.label}</span>
-                        <span className="text-[10px] text-slate-500 shrink-0">
-                          المتوفر: {formatNumber(stockMap[option.value] ?? 0)}
+                    renderOption={(option) => {
+                      const optionProduct = productById[option.value]
+                      const optionStock = stockMap[option.value] ?? 0
+                      const optionStockLabel = formatPackagedStock(optionStock, {
+                        hasPackage: optionProduct?.has_package,
+                        packageUnit: optionProduct?.package_unit,
+                        unitsPerPackage: optionProduct?.units_per_package,
+                        baseUnit: optionProduct?.unit,
+                      })
+                      return (
+                        <span className="flex items-center justify-between gap-2 w-full">
+                          <span className="truncate text-xs">{option.label}</span>
+                          <span className="text-[10px] text-slate-500 shrink-0">
+                            المتوفر: {optionStockLabel}
+                          </span>
                         </span>
-                      </span>
-                    )}
+                      )
+                    }}
                   />
                 </div>
 
-                <div className="w-full md:w-28 shrink-0">
+                <div className="w-full md:w-36 shrink-0">
                   {selected && !disabled ? (
-                    <select
-                      value={line.unit}
-                      onChange={(e) => setField(line._key, 'unit', e.target.value)}
-                      className="app-input !py-1.5 !min-h-0 h-9 text-xs w-full"
-                      aria-label={`الوحدة للسطر ${index + 1}`}
-                    >
-                      {productUnitOptions(line.unit).map((unit) => (
-                        <option key={unit} value={unit}>{unit}</option>
-                      ))}
-                    </select>
+                    productHasPackage(selectedProduct) ? (
+                      <select
+                        value={line.sold_unit_type}
+                        onChange={(e) => setUnitType(line._key, e.target.value as SoldUnitType)}
+                        className="app-input !py-1.5 !min-h-0 h-9 text-xs w-full"
+                        aria-label={`وحدة البيع للسطر ${index + 1}`}
+                      >
+                        <option value="package">
+                          {packageSelectorLabel(
+                            selectedProduct?.package_unit,
+                            selectedProduct?.units_per_package,
+                            selectedProduct?.unit
+                          )}
+                        </option>
+                        <option value="unit">{singleUnitSelectorLabel(selectedProduct?.unit)}</option>
+                      </select>
+                    ) : (
+                      <select
+                        value={line.unit}
+                        onChange={(e) => setField(line._key, 'unit', e.target.value)}
+                        className="app-input !py-1.5 !min-h-0 h-9 text-xs w-full"
+                        aria-label={`الوحدة للسطر ${index + 1}`}
+                      >
+                        {productUnitOptions(line.unit).map((unit) => (
+                          <option key={unit} value={unit}>{unit}</option>
+                        ))}
+                      </select>
+                    )
                   ) : (
                     <div className="app-input !py-1.5 !min-h-0 h-9 text-center text-xs bg-slate-50 flex items-center justify-center">
                       {line.unit || 'الوحدة'}
@@ -260,6 +372,11 @@ export default function InvoiceLineEditor({
                       aria-label={`الكمية للسطر ${index + 1}`}
                     />
                   )}
+                  {selected && conversion > 1 && (
+                    <div className="text-[10px] text-slate-500 text-center mt-0.5 font-mono">
+                      = {formatNumber(baseQty)} {resolveProductUnit(selectedProduct?.unit)}
+                    </div>
+                  )}
                 </div>
 
                 <div className="w-full md:w-28 shrink-0">
@@ -283,26 +400,28 @@ export default function InvoiceLineEditor({
                   )}
                 </div>
 
-                <div className="w-full md:w-56 shrink-0">
+                <div className="w-full md:w-64 shrink-0">
                   {selected ? (
                     <div className="h-9 px-2 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 overflow-hidden">
                       <span
-                        className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-bold tabular-nums truncate ${
+                        className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-bold tabular-nums truncate max-w-[9rem] ${
                           outOfStock
                             ? 'bg-red-100 text-red-950 border-red-400'
                             : insufficient || lowStock
                               ? 'bg-amber-100 text-amber-950 border-amber-400'
                               : 'bg-emerald-100 text-emerald-900 border-emerald-300'
                         }`}
-                        title={outOfStock ? 'غير متوفر بالمخزون' : insufficient ? `الكمية تتجاوز المتاح (${formatNumber(onHand)})` : lowStock ? `ناقص — المتاح ${formatNumber(onHand)} ${line.unit || ''} (حد الأمان ${formatNumber(LOW_STOCK_THRESHOLD)})` : `المتاح: ${formatNumber(onHand)} ${line.unit || ''}`}
+                        title={
+                          outOfStock
+                            ? 'غير متوفر بالمخزون'
+                            : insufficient
+                              ? `الكمية المطلوبة (${formatNumber(baseQty)} ${resolveProductUnit(selectedProduct?.unit)}) تتجاوز المتاح (${stockLabel})`
+                              : lowStock
+                                ? `ناقص — المتاح ${stockLabel} (حد الأمان ${formatNumber(LOW_STOCK_THRESHOLD)})`
+                                : `المتاح: ${stockLabel}`
+                        }
                       >
-                        {outOfStock
-                          ? `نفد (0)`
-                          : insufficient
-                            ? `يتجاوز (${formatNumber(onHand)})`
-                            : lowStock
-                              ? `ناقص ${formatNumber(onHand)}`
-                              : `متاح ${formatNumber(onHand)}`}
+                        {outOfStock ? 'نفد (0)' : insufficient ? `يتجاوز (${stockLabel})` : lowStock ? `ناقص ${stockLabel}` : `متاح ${stockLabel}`}
                       </span>
                       <span className="font-mono text-xs font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
                         {formatNumber(line.line_total)}
@@ -364,4 +483,3 @@ export default function InvoiceLineEditor({
     </div>
   )
 }
-

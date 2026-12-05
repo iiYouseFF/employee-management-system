@@ -1,6 +1,7 @@
 import { useMemo, useState, useEffect } from 'react'
 import { useRepDirectory, useReps } from '@/features/reps/useReps'
 import { cn, formatNumber } from '@/shared/lib/format'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import type { RepDirectoryRow, RepFormValues } from '@/features/reps/reps.types'
 import Pagination from '@/shared/ui/Pagination'
 import PageHeader from '@/shared/ui/PageHeader'
@@ -38,18 +39,21 @@ export default function RepsTab({ onAdd, onEdit, onDelete, showToast }: RepsTabP
   const [linkFilter, setLinkFilter] = useState<LinkFilter>('all')
   const [showInactive, setShowInactive] = useState(true)
 
-  const filtered = useMemo(() => {
-    const term = search.trim().toLowerCase()
+  const scopedReps = useMemo(() => {
     return reps.filter((rep) => {
       if (!showInactive && !rep.is_active) return false
       if (linkFilter === 'linked' && !rep.is_linked) return false
       if (linkFilter === 'unlinked' && rep.is_linked) return false
-      if (!term) return true
-      return [rep.name, rep.email, rep.phone].some((field) =>
-        (field || '').toLowerCase().includes(term)
-      )
+      return true
     })
-  }, [reps, search, linkFilter, showInactive])
+  }, [reps, linkFilter, showInactive])
+
+  const filtered = useTextFilter(
+    scopedReps,
+    search,
+    (rep) => [rep.name, rep.email],
+    (rep) => [rep.phone],
+  )
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1)

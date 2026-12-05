@@ -4,6 +4,7 @@ import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import { formatMoney } from '@/shared/lib/format'
 import SupplierPurchaseModal from '@/features/suppliers/SupplierPurchaseModal'
 import SupplierPurchaseDetailsModal from '@/features/suppliers/SupplierPurchaseDetailsModal'
@@ -58,25 +59,39 @@ export default function SupplierPurchasesTab({ showToast, createSignal, onSignal
   const [bulkPrinting, setBulkPrinting] = useState(false)
   useEffect(() => { if (createSignal) { openNew(); onSignalHandled?.() } }, [createSignal]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || '-'
+  const supplierById = useMemo(() => {
+    const map = new Map<string, { name: string; phone: string | null }>()
+    suppliers.forEach((s) => map.set(s.id, { name: s.name, phone: s.phone ?? null }))
+    return map
+  }, [suppliers])
+
+  const supplierName = (id: string) => supplierById.get(id)?.name || '-'
   const formatDate = (value: string) => new Date(value).toLocaleDateString('ar-EG')
   const editingPurchase = useMemo(
     () => purchases.find((p) => p.id === editingId) || null,
     [purchases, editingId],
   )
 
-  const filteredPurchases = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
+  const dateScopedPurchases = useMemo(() => {
     return purchases.filter((p) => {
       const date = String(p.purchase_date || '')
       if (from && date < from) return false
       if (to && date > to) return false
-      if (!term) return true
-      const supplier = suppliers.find((s) => s.id === p.supplier_id)
-      return [supplier?.name || '-', p.invoice_no, p.payment_type === 'cash' ? 'نقدي' : 'آجل', p.notes]
-        .some((value) => String(value || '').toLowerCase().includes(term))
+      return true
     })
-  }, [purchases, suppliers, searchTerm, from, to])
+  }, [purchases, from, to])
+
+  const filteredPurchases = useTextFilter(
+    dateScopedPurchases,
+    searchTerm,
+    (p) => [
+      supplierById.get(p.supplier_id)?.name,
+      p.invoice_no,
+      p.payment_type === 'cash' ? 'نقدي' : 'آجل',
+      p.notes,
+    ],
+    (p) => [supplierById.get(p.supplier_id)?.phone],
+  )
 
   const hasActiveFilters = !!searchTerm.trim() || !!from || !!to
   const resetFilters = () => {

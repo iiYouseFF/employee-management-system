@@ -391,3 +391,28 @@
 - FormModal: optional field help text. save_credit_invoice hook accepts p_manager_override.
 - Verification: typecheck pass, lint pre-existing warnings only, build pass.
 - Known issue: 0050 view omitted credit_limit column; fixed by 0051. Future migrations start at 0052.
+
+## 2026-12-03 - Multi-unit packaging (package/carton + single unit)
+- Track: migration → feature. Plan checkpoint approved; `WORKFLOW.md` still absent, governed by docs/workflows/TRACKS.md.
+- Created and applied `supabase/migrations/0051_product_packaging_units.sql` to project `pswyzpadnicjwdqgwwtd` (recorded as `0051_product_packaging_units` alongside the earlier `0051_fix_credit_limit_lookup`). Re-used the number after user selection; no applied file was edited.
+- Added `products.has_package/package_unit/units_per_package/package_price/package_cost` and `sold_unit_type/unit_label/conversion_factor/base_qty` on invoice_lines, sales_return_lines and supplier_purchase_lines; backfilled `base_qty = qty`. Added `resolve_line_packaging()` and trigger `set_packaging_line_fields()`; replaced save_cash_invoice, save_credit_invoice, save_sales_return and save_supplier_purchase so `base_qty = ROUND(qty × conversion_factor, 4)` drives stock while `line_total` stays `qty × unit_price`. Widened `product_stock_summary_v3` and revoked anon/PUBLIC from stock helpers.
+- Live verification: schema_migrations contains 0051_product_packaging_units; all new columns exist on all four tables with expected types/nullability.
+- Merged generated types into src/shared/types/supabase.ts (products, three line tables, stock summary v3, resolve_line_packaging RPC).
+- Shared helpers: formatPackagedStock/splitPackagedStock/formatQtyWithUnit in src/shared/lib/format.ts; package unit options and selector labels in src/shared/lib/productUnits.ts.
+- ProductsTab: packaging toggle "يباع بالعبوة / الكرتونة وبالوحدة الفردية", package unit/count/price inputs, automatic unit price via integer-piastre division with manual override, both prices in desktop/mobile lists.
+- InvoiceLineEditor + bulk matrix: package vs single-unit options (`باكتة (12 كيس)` / `كيس (فردي)`), auto price on unit switch, base-unit conversion hint, packaged stock display, validation on `qty × conversion_factor`; cash/credit/returns payloads carry unit_label/sold_unit_type/conversion_factor.
+- InventoryTab and low-stock/A5 PDFs show full packages + loose units with the base-unit total; invoice details modal and A5 invoice PDF show the stored unit label with quantity; product catalog PDF shows both prices.
+- Verification Gate: npm run typecheck PASS; npm run lint PASS (pre-existing warnings only, no new blockers); npm run build PASS (pre-existing chunk-size warning).
+- Reviewer subagent pass pending at time of writing; append verdict after it returns.
+
+## 2026-12-04 - Unified Arabic-aware search across tabs and pickers
+- Track: feature. Plan checkpoint approved; governed by `docs/workflows/TRACKS.md` (`WORKFLOW.md` absent). User chose to commit the search work together with the in-progress packaging changes, convert the two unused pickers instead of deleting them, and include audit-log search.
+- `searchableSelectUtils.ts`: `normalizeSearchText` now also strips bidi/zero-width marks and maps Arabic-Indic/Persian digits to ASCII; added `normalizePhoneDigits` (digits only, `00` stripped, `201…`→`01…`); `scoreOption` also matches token digits against phone digits so pickers find `+201012345678` from `010 1234`.
+- New `src/shared/hooks/useTextFilter.ts`: pure `filterByText` (empty query returns items unchanged; whitespace tokens; every token matches normalized text or, when it has ≥2 digits, a normalized phone) + memoized `useTextFilter`.
+- Migrated 15 list tabs off inline `toLowerCase().includes`: Customers, SupplierDirectory, Statement, Cash, Credit, Payments, SupplierPayments, SupplierPurchases, SupplierReturns, Products, Inventory, Expenses, OverdueInvoices, Returns, Reps. Existing date/rep/status/category/balance filters run first; the text filter runs on the scoped array before pagination.
+- Customer/supplier/invoice lookups are now `useMemo` maps in Cash, Credit, Payments, Returns and the three supplier tabs, removing repeated `.find` scans and letting name/phone be searched in one pass.
+- Pickers: `SearchableCustomer` and `SearchableProductCombobox` rewritten as `SearchableSelect` wrappers (balance, price and on-hand stock display kept); `BulkProductMatrixModal` product filter uses `useTextFilter`; `useAuditLogs` uses `filterByText` within its existing 500-row window.
+- Logic check (throwaway compile via esbuild, deleted afterwards): all Arabic-variant, Arabic-Indic digit, phone-format (`010 1234`, `+20…`, `00 20…`), multi-token AND, empty-query and picker-ranking assertions passed.
+- Verification Gate: `npm run typecheck` PASS; `npm run lint` PASS (pre-existing warnings only, no new ones); `npm run build` PASS (pre-existing chunk-size warning only).
+- Reviewer subagent (read-only): PASS WITH NOTES. Fixed actionable notes: Cash/Credit/Returns row serials now use filtered counts; removed searchable `'-'` supplier fallback in supplier tabs; Payments search now matches displayed payment-method label; `SearchableCustomer` accepts/forwards `disabled`; `SearchableSelect` follows document LTR/RTL dir. Accepted notes: inline field callbacks defeat `useMemo` but keep Map lookups fresh; some pre-existing `any` remains outside the search-specific changes.
+- No SQL/RLS changes. `PLAN.md` section appended.

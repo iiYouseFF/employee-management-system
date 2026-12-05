@@ -12,6 +12,7 @@ import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import { useAuth } from '@/features/auth/useAuth'
 import { useSettings } from '@/features/settings/useSettings'
 import { printExpenseVoucher, printGenericDocument } from '@/features/reporting/printableDocuments'
@@ -42,19 +43,20 @@ export default function ExpensesTab({ showToast }: any) {
   const { preset, from, to, setPreset, setFrom, setTo, reset } = useDatePreset('all')
   const [editing, setEditing] = useState<any | null>(null)
 
-  const filteredExpenses = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
+  const dateScopedExpenses = useMemo(() => {
     return expenses.filter((e: any) => {
       const date = String(e.date || '')
       if (from && date < from) return false
       if (to && date > to) return false
-      if (!term) return true
-      return (
-        e.category.toLowerCase().includes(term) ||
-        (e.description && e.description.toLowerCase().includes(term))
-      )
+      return true
     })
-  }, [expenses, searchTerm, from, to])
+  }, [expenses, from, to])
+
+  const filteredExpenses = useTextFilter(
+    dateScopedExpenses,
+    searchTerm,
+    (e: any) => [e.category, e.description],
+  )
 
   const total = useMemo(
     () => filteredExpenses.reduce((sum: number, e: any) => sum + Number(e.amount), 0),

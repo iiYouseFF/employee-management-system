@@ -22,6 +22,10 @@ export interface ProductStockRow {
   days_to_expiry: number | null
   alert_status: 'out_of_stock' | 'low_stock' | 'expired' | 'expiring_soon' | 'ok'
   is_active: boolean
+  has_package: boolean
+  package_unit: string | null
+  units_per_package: number
+  package_price: number
 }
 
 export interface StockAlertsSummary {
@@ -48,11 +52,24 @@ export interface StockMovementRow {
   created_at: string
 }
 
+export interface StockValuationRow {
+  product_id: string
+  name_ar: string
+  category: string | null
+  unit: string | null
+  on_hand: number
+  avg_cost: number
+  stock_value: number
+}
+
 export interface InvoiceLine {
   product_id: string
   qty: number
   unit_price: number
   unit?: string
+  unit_label?: string
+  sold_unit_type?: 'unit' | 'package'
+  conversion_factor?: number
 }
 
 // ─── Hooks ───────────────────────────────────────────────────────────────────
@@ -115,7 +132,7 @@ export function useStockValuation() {
     queryFn: async () => {
       const { data, error } = await supabase.rpc('stock_valuation')
       if (error) throw error
-      return data || []
+      return (data || []) as StockValuationRow[]
     },
   })
 }
@@ -186,6 +203,7 @@ export function useAdjustStock() {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['product_stock'] })
+      qc.invalidateQueries({ queryKey: ['stock_alerts_summary'] })
       qc.invalidateQueries({ queryKey: ['stock_movements'] })
       qc.invalidateQueries({ queryKey: ['stock_valuation'] })
     },

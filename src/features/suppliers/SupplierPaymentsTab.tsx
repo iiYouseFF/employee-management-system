@@ -5,6 +5,7 @@ import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
@@ -57,7 +58,12 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
   const [pageSize, setPageSize] = useState(15)
 
   const supplierOptions = useMemo(() => toSearchableOptions(suppliers), [suppliers])
-  const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || '-'
+  const supplierById = useMemo(() => {
+    const map = new Map<string, { name: string; phone: string | null; opening_balance: number }>()
+    suppliers.forEach((s) => map.set(s.id, { name: s.name, phone: s.phone ?? null, opening_balance: Number(s.opening_balance) || 0 }))
+    return map
+  }, [suppliers])
+  const supplierName = (id: string) => supplierById.get(id)?.name || '-'
   const methodOptions = useMemo(() => {
     const current = String(paymentForm?.method || '')
     const options: { value: string; label: string }[] = SUPPLIER_PAYMENT_METHODS.map((m) => ({ value: m, label: m }))
@@ -69,7 +75,7 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
 
   const supplierBalance = (supplierId?: string | null, excludePaymentId?: string) => {
     if (!supplierId) return 0
-    let balance = Number(suppliers.find((s) => s.id === supplierId)?.opening_balance || 0)
+    let balance = supplierById.get(supplierId)?.opening_balance || 0
     for (const purchase of purchases) {
       if (purchase.supplier_id !== supplierId || purchase.payment_type !== 'credit') continue
       balance += Number(purchase.total_amount || 0)
@@ -81,18 +87,21 @@ export default function SupplierPaymentsTab({ showToast }: Props) {
     return balance
   }
 
-  const filteredPayments = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
+  const dateScopedPayments = useMemo(() => {
     return payments.filter((p) => {
       const date = String(p.payment_date || '')
       if (from && date < from) return false
       if (to && date > to) return false
-      if (!term) return true
-      const supplier = suppliers.find((s) => s.id === p.supplier_id)
-      return [supplier?.name || '-', paymentMethodLabel(p.method), p.reference, p.notes]
-        .some((value) => String(value || '').toLowerCase().includes(term))
+      return true
     })
-  }, [payments, suppliers, searchTerm, from, to])
+  }, [payments, from, to])
+
+  const filteredPayments = useTextFilter(
+    dateScopedPayments,
+    searchTerm,
+    (p) => [supplierById.get(p.supplier_id)?.name, paymentMethodLabel(p.method), p.reference, p.notes],
+    (p) => [supplierById.get(p.supplier_id)?.phone],
+  )
 
   const notifyPrintBlocked = (printed: boolean) => {
     if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')

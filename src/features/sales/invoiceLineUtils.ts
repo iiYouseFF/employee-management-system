@@ -13,6 +13,8 @@ export function createEmptyInvoiceLine(): LineItem {
     unit_price: 0,
     qty: 1,
     line_total: 0,
+    sold_unit_type: 'unit',
+    conversion_factor: 1,
   }
 }
 

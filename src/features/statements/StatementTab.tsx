@@ -1,6 +1,7 @@
-import { useState, useMemo } from 'react'
+import { useState } from 'react'
 import { useCustomerStatement } from '@/features/sales/useInvoices'
 import { formatNumber } from '@/shared/lib/format'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import CumulativeCustomerStatementModal from '@/features/statements/CumulativeCustomerStatementModal'
 import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
@@ -12,15 +13,12 @@ export default function StatementTab({ repFilter }: any) {
   const [searchTerm, setSearchTerm] = useState('')
   const [statementCustomer, setStatementCustomer] = useState<any | null>(null)
 
-  const filtered = useMemo(() => {
-    if (!searchTerm.trim()) return statement
-    const term = searchTerm.toLowerCase().trim()
-    return statement.filter(
-      (c: any) =>
-        (c.customer || '').toLowerCase().includes(term) ||
-        (c.phone || '').includes(term)
-    )
-  }, [statement, searchTerm])
+  const filtered = useTextFilter(
+    statement,
+    searchTerm,
+    (c) => [c.customer],
+    (c) => [c.phone],
+  )
 
   const totals = filtered.reduce(
     (acc: any, cust: any) => {

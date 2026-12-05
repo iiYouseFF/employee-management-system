@@ -40,6 +40,10 @@ export function useAddProduct() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['products'] })
+      queryClient.invalidateQueries({ queryKey: ['product_stock'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_valuation'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_movements'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_alerts_summary'] })
     },
   })
 }
@@ -60,6 +64,10 @@ export function useUpdateProduct() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['products'] })
+      queryClient.invalidateQueries({ queryKey: ['product_stock'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_valuation'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_movements'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_alerts_summary'] })
     },
   })
 }
@@ -73,6 +81,10 @@ export function useDeleteProduct() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['products'] })
+      queryClient.invalidateQueries({ queryKey: ['product_stock'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_valuation'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_movements'] })
+      queryClient.invalidateQueries({ queryKey: ['stock_alerts_summary'] })
     },
   })
 }

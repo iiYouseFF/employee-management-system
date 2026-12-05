@@ -22,6 +22,7 @@ import { buildUnifiedReportTemplate } from '@/features/reporting/pdfGenerators'
 import { generatePdfFromHtml, sharePdfBlobViaWhatsApp } from '@/shared/lib/pdfShare'
 import { useAuth } from '@/features/auth/useAuth'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
@@ -151,17 +152,21 @@ export default function OverdueInvoicesTab({ repFilter, reps, showToast }: Overd
     [rows, repFilter],
   )
 
-  const filteredRows = useMemo(() => {
-    const term = search.trim().toLowerCase()
+  const statusScopedRows = useMemo(() => {
     return scopedRows.filter((row) => {
       if (statusFilter === 'overdue' && !row.is_overdue) return false
       if (statusFilter === 'within' && row.is_overdue) return false
       if (rep !== 'all' && row.rep_id !== rep) return false
-      if (!term) return true
-      return [row.invoice_no, row.customer_name, row.customer_phone]
-        .some((value) => String(value || '').toLowerCase().includes(term))
+      return true
     })
-  }, [scopedRows, statusFilter, rep, search])
+  }, [scopedRows, statusFilter, rep])
+
+  const filteredRows = useTextFilter(
+    statusScopedRows,
+    search,
+    (row) => [row.invoice_no, row.customer_name],
+    (row) => [row.customer_phone],
+  )
 
   // KPI cards and the PDF header must describe exactly the rows being listed/exported.
   const totals = useMemo(() => {

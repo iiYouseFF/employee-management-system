@@ -13,6 +13,7 @@ import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
@@ -29,6 +30,15 @@ import {
 const formatDate = (value?: string) =>
   value ? new Date(value).toLocaleDateString('ar-EG') : '-'
 
+/** Row shape needed by the search filter (payments are loosely typed upstream). */
+type PaymentSearchRow = {
+  date?: string | null
+  customer_id?: string | null
+  credit_invoice_id?: string | null
+  method?: string | null
+  notes?: string | null
+}
+
 export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = false, createSignal, onSignalHandled }: any) {
   const { data: payments = [], isLoading: paymentsLoading, error: paymentsError } = usePayments(repFilter)
   const { data: creditInvoices = [] } = useCreditInvoices()
@@ -42,6 +52,16 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
     for (const row of liveBalances as any[]) map[String(row.customer_id)] = row
     return map
   }, [liveBalances])
+  const customerById = useMemo(() => {
+    const map = new Map<string, any>()
+    for (const customer of customers as any[]) map.set(customer.id, customer)
+    return map
+  }, [customers])
+  const invoiceById = useMemo(() => {
+    const map = new Map<string, any>()
+    for (const invoice of creditInvoices as any[]) map.set(invoice.id, invoice)
+    return map
+  }, [creditInvoices])
   const { data: settings } = useSettings()
   const { can } = useAuth()
   const canPrint = can('export_print')
@@ -102,12 +122,12 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
   }
 
   const customerName = (id?: string | null) =>
-    customers.find((c: any) => c.id === id)?.name || '-'
+    (id ? customerById.get(id)?.name : undefined) || '-'
 
   const repName = (id?: string | null) => reps.find((r: any) => r.id === id)?.name || '-'
 
   const invoiceNo = (id?: string | null) =>
-    creditInvoices.find((inv: any) => inv.id === id)?.invoice_no || '-'
+    (id ? invoiceById.get(id)?.invoice_no : undefined) || '-'
 
   const openInvoicesFor = (customerId?: string | null) =>
     creditInvoices
@@ -143,19 +163,26 @@ export default function PaymentsTab({ repFilter, reps, showToast, isReadOnly = f
   const [searchTerm, setSearchTerm] = useState('')
   const { preset, from, to, setPreset, setFrom, setTo, reset } = useDatePreset('all')
 
-  const filteredPayments = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
-    return (payments as any[]).filter((payment: any) => {
+  const dateScopedPayments = useMemo(() => {
+    return (payments as PaymentSearchRow[]).filter((payment) => {
       const date = String(payment.date || '')
       if (from && date < from) return false
       if (to && date > to) return false
-      if (!term) return true
-      const customerLabel = (customers as any[]).find((c: any) => c.id === payment.customer_id)?.name || ''
-      const invoiceLabel = creditInvoices.find((inv: any) => inv.id === payment.credit_invoice_id)?.invoice_no || ''
-      return [customerLabel, invoiceLabel, payment.method]
-        .some((value) => String(value || '').toLowerCase().includes(term))
+      return true
     })
-  }, [payments, searchTerm, from, to, customers, creditInvoices])
+  }, [payments, from, to])
+
+  const filteredPayments = useTextFilter(
+    dateScopedPayments,
+    searchTerm,
+    (payment) => [
+      customerById.get(String(payment.customer_id || ''))?.name,
+      invoiceById.get(String(payment.credit_invoice_id || ''))?.invoice_no,
+      paymentMethodLabel(payment.method),
+      payment.notes,
+    ],
+    (payment) => [customerById.get(String(payment.customer_id || ''))?.phone],
+  )
 
   const filteredTotal = filteredPayments.reduce(
     (sum: number, payment: any) => sum + parseFloat(payment.amount || 0),

@@ -1,6 +1,7 @@
 ﻿import { useEffect, useMemo, useState } from 'react'
 import { useCustomers, useCustomerLiveBalances, useUpsertCustomer, useUpdateCustomer, useDeleteCustomer } from '@/features/sales/useInvoices'
 import { useReps } from '@/features/reps/useReps'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import FormModal from '@/shared/ui/FormModal'
 import Pagination from '@/shared/ui/Pagination'
 import PageHeader from '@/shared/ui/PageHeader'
@@ -29,11 +30,12 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(15)
 
-  const filteredCustomers = useMemo(() => {
-    if (!searchTerm.trim()) return customers
-    const term = searchTerm.toLowerCase().trim()
-    return customers.filter((c: any) => c.name.toLowerCase().includes(term) || (c.phone && c.phone.includes(term)))
-  }, [customers, searchTerm])
+  const filteredCustomers = useTextFilter(
+    customers,
+    searchTerm,
+    (c) => [c.name],
+    (c) => [c.phone],
+  )
 
   useEffect(() => { setCurrentPage(1) }, [searchTerm, repFilter])
 

@@ -8,6 +8,7 @@ import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import BulkProductMatrixModal, { type BulkMatrixLine } from '@/features/sales/BulkProductMatrixModal'
 import {
   useSalesReturns,
@@ -57,8 +58,8 @@ export default function ReturnsTab({
   const { preset, from, to, setPreset, setFrom, setTo, reset } = useDatePreset('all')
 
   const customerMap = useMemo(() => {
-    const map = new Map<string, string>()
-    customers.forEach((c) => map.set(c.id, c.name))
+    const map = new Map<string, { name: string; phone: string | null }>()
+    customers.forEach((c) => map.set(c.id, { name: c.name, phone: c.phone ?? null }))
     return map
   }, [customers])
 
@@ -68,20 +69,21 @@ export default function ReturnsTab({
     return map
   }, [reps])
 
-  const filteredReturns = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
+  const dateScopedReturns = useMemo(() => {
     return returns.filter((ret) => {
       const date = String(ret.return_date || '')
       if (from && date < from) return false
       if (to && date > to) return false
-      if (!term) return true
-      return [
-        customerMap.get(ret.customer_id),
-        ret.rep_id ? repMap.get(ret.rep_id) : '',
-        ret.notes,
-      ].some((value) => String(value || '').toLowerCase().includes(term))
+      return true
     })
-  }, [returns, from, to, searchTerm, customerMap, repMap])
+  }, [returns, from, to])
+
+  const filteredReturns = useTextFilter(
+    dateScopedReturns,
+    searchTerm,
+    (ret) => [customerMap.get(ret.customer_id)?.name, ret.rep_id ? repMap.get(ret.rep_id) : '', ret.notes],
+    (ret) => [customerMap.get(ret.customer_id)?.phone],
+  )
 
   const totalReturnAmount = useMemo(
     () => filteredReturns.reduce((sum, r) => sum + (Number(r.total_amount) || 0), 0),
@@ -141,7 +143,7 @@ export default function ReturnsTab({
       product_id: l.product_id,
       product_name: '',
       sku: null,
-      unit: '',
+      unit: l.unit_label || '',
       qty: Number(l.qty) || 0,
       unit_price: Number(l.unit_price) || 0,
       line_total: (Number(l.qty) || 0) * (Number(l.unit_price) || 0),
@@ -149,6 +151,8 @@ export default function ReturnsTab({
       available_qty: 0,
       reserved_qty: 0,
       on_hand: 0,
+      sold_unit_type: l.sold_unit_type === 'package' ? 'package' : 'unit',
+      conversion_factor: Number(l.conversion_factor) || 1,
     }))
     setSelectedLines(lines)
     setMatrixOpen(true)
@@ -199,6 +203,9 @@ export default function ReturnsTab({
           qty: l.qty,
           unit_price: l.unit_price,
           condition: l.condition || 'salable',
+          unit_label: l.unit,
+          sold_unit_type: l.sold_unit_type || 'unit',
+          conversion_factor: l.conversion_factor || 1,
         })),
       }
 
@@ -300,13 +307,13 @@ export default function ReturnsTab({
               paginatedReturns.map((ret, idx) => (
                 <tr key={ret.id}>
                   <td className="text-center text-xs text-slate-400 font-mono">
-                    {returns.length - ((currentPage - 1) * pageSize + idx)}
+                    {filteredReturns.length - ((currentPage - 1) * pageSize + idx)}
                   </td>
                   <td className="text-center text-xs text-slate-600 font-medium whitespace-nowrap">
                     {formatDate(ret.return_date)}
                   </td>
                   <td className="font-semibold text-slate-800">
-                    {customerMap.get(ret.customer_id) || '-'}
+                    {customerMap.get(ret.customer_id)?.name || '-'}
                   </td>
                   <td className="text-center text-xs">
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
@@ -361,7 +368,7 @@ export default function ReturnsTab({
             <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
               <div>
                 <span className="font-extrabold text-slate-800 text-sm block">
-                  {customerMap.get(ret.customer_id) || '-'}
+                  {customerMap.get(ret.customer_id)?.name || '-'}
                 </span>
                 <span className="text-[11px] text-slate-400 font-mono">
                   {formatDate(ret.return_date)}
@@ -454,6 +461,8 @@ export default function ReturnsTab({
             product_id: l.product_id,
             qty: l.qty,
             unit_price: l.unit_price,
+            unit: l.unit,
+            sold_unit_type: l.sold_unit_type,
             condition: l.condition,
           }))}
           onClose={() => {

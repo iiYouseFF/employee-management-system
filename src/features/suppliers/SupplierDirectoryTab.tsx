@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import FormModal from '@/shared/ui/FormModal'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import Pagination from '@/shared/ui/Pagination'
 import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
@@ -33,11 +34,12 @@ export default function SupplierDirectoryTab({ showToast }: Props) {
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(15)
 
-  const filteredSuppliers = useMemo(() => {
-    if (!searchTerm.trim()) return suppliers
-    const term = searchTerm.toLowerCase().trim()
-    return suppliers.filter((s) => s.name.toLowerCase().includes(term) || (s.phone || '').includes(term))
-  }, [suppliers, searchTerm])
+  const filteredSuppliers = useTextFilter(
+    suppliers,
+    searchTerm,
+    (s) => [s.name],
+    (s) => [s.phone],
+  )
 
   const totalPages = Math.ceil(filteredSuppliers.length / pageSize) || 1
   const paginatedSuppliers = useMemo(() => {

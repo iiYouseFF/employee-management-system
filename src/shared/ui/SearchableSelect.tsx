@@ -173,7 +173,7 @@ export default function SearchableSelect({
   }
 
   return (
-    <div className="relative w-full" dir="rtl">
+    <div className="relative w-full" dir={document.documentElement.dir === 'ltr' ? 'ltr' : 'rtl'}>
       <button
         ref={triggerRef}
         type="button"
@@ -216,7 +216,7 @@ export default function SearchableSelect({
             ref={menuRef}
             style={{ position: 'fixed', top: menuStyle.top, left: menuStyle.left, width: menuStyle.width, zIndex: 1200 }}
             className="bg-white rounded-2xl shadow-modal border border-slate-200 py-2 animate-scale-in"
-            dir="rtl"
+            dir={document.documentElement.dir === 'ltr' ? 'ltr' : 'rtl'}
           >
             <div className="px-2.5 pb-2 border-b border-slate-100">
               <input

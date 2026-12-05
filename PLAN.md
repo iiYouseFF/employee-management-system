@@ -403,6 +403,51 @@ same invoice from that view.
 - [x] Commit, push and Vercel READY (commit `3afc40a`, deployment `dpl_8FSRBwCcGBKDSyYWDVjD7ooRJUFN`,
       aliased to https://tawreed-zeta.vercel.app)
 - [ ] Authenticated in-app QA (still blocked: no credentials supplied)
+
+---
+
+# Multi-unit packaging (package/carton + single unit)
+
+## Goal
+Let a product be sold both as a full package (كرتونة / باكتة / شيكارة) and as a loose
+base unit, with automatic unit pricing, base-unit stock accounting, and packaged
+stock displayed across catalog, invoice entry, inventory and A5 PDFs.
+
+## Decisions
+- Plan checkpoint approved. Two tracks in sequence: `migration` then `feature`.
+- Migration `supabase/migrations/0051_product_packaging_units.sql` (name chosen because
+  `0028_*` and `0051_fix_credit_limit_lookup` already exist). Applied to remote project
+  `pswyzpadnicjwdqgwwtd` with user confirmation; no applied migration was edited.
+- Server is authoritative: `resolve_line_packaging()` + `set_packaging_line_fields()`
+  derive `sold_unit_type`, `unit_label`, `conversion_factor` and `base_qty` from the
+  product row; stock movements always use base units; `line_total = qty × unit_price`.
+- `package_cost` is stored as `0` (no UI input) per user decision.
+- Money stays `numeric(14,2)` in SQL and integer-piastre math in UI; new UI uses only
+  logical Tailwind utilities (`ms-*`, `me-*`, `ps-*`, `pe-*`, `text-start`).
+
+## Scope
+- SQL: packaging columns on `products` and the three line tables with backfill
+  (`base_qty = qty`), constraint checks, trigger, replacement invoice/return/purchase
+  RPCs, widened `product_stock_summary_v3`, hardened stock-helper grants.
+- Types: `src/shared/types/supabase.ts` regenerated/merged with the new columns and the
+  `resolve_line_packaging` RPC.
+- Catalog: packaging toggle, package unit/count/price fields, auto-derived unit price
+  (manual override allowed); both prices shown in desktop/mobile lists and catalog PDF.
+- Sales: package vs single-unit selector, auto price on switch, base-unit conversion
+  hint, packaged stock display and `qty × conversion_factor` validation in
+  `InvoiceLineEditor` and the bulk matrix; fields threaded through cash/credit/returns.
+- Inventory/PDFs: packaged stock as full packages + loose units in inventory views,
+  low-stock report and A5 PDFs; invoice detail/PDF lines show the stored unit label.
+
+## Acceptance criteria
+- [x] Migration applied and live columns/functions/grants verified
+- [x] Catalog edit shows packaged toggle and both prices; unit price auto-derives from package price
+- [x] Invoice selector offers `باكتة (12 كيس)` / `كيس (فردي)`; stock shows `8 باكتة + 7 كيس (103 كيس)`
+- [x] Line totals and stock reservations use base units; over-sale validation uses conversion
+- [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
+- [x] Reviewer pass on the diff
+- [ ] Push and Vercel READY
+- [ ] Authenticated in-app RTL/LTR + 375px QA (credentials not supplied)
 ## 2026-12-02 - Unified customer opening balance (approved Option A)
 
 ### Goal
@@ -418,3 +463,50 @@ Make `customers.opening_balance` (receivable, positive = customer owes) part of 
 - `npm run typecheck` PASS
 - `npm run lint` PASS (pre-existing warnings only)
 - `npm run build` PASS
+
+## Search unification — Arabic normalization, phone digits, tokenized AND
+
+### Goal
+Every list tab and every picker uses one search implementation so Arabic
+spelling variants, Egyptian phone formats and multi-word queries behave the
+same everywhere. Track: `feature` (plan approved 2026-12-04 under
+`docs/workflows/TRACKS.md`; `WORKFLOW.md` is still absent).
+
+### Decisions (user-confirmed)
+- Commit the search work together with the in-progress multi-unit packaging
+  changes in the same working tree.
+- Convert `SearchableCustomer` / `SearchableProductCombobox` into thin
+  `SearchableSelect` wrappers instead of deleting them.
+- Include audit-log client-side search via the shared pure helper.
+- One commit, one push, then confirm the Vercel production deployment.
+
+### Scope
+- `src/shared/ui/searchableSelectUtils.ts`: `normalizeSearchText` also strips
+  bidi/zero-width marks and maps Arabic-Indic/Persian digits to ASCII; new
+  `normalizePhoneDigits` (digits only, `00…` stripped, `201…`→`01…`);
+  `scoreOption` additionally matches token digits against option phone digits.
+- `src/shared/hooks/useTextFilter.ts` (new): pure `filterByText` (trim, early
+  return on empty, whitespace tokens, every token must match normalized text or
+  — for tokens with ≥2 digits — normalized phone digits) plus memoized
+  `useTextFilter`.
+- List tabs migrated from inline `toLowerCase().includes`: Customers,
+  SupplierDirectory, Statement, Cash, Credit, Payments, SupplierPayments,
+  SupplierPurchases, SupplierReturns, Products, Inventory, Expenses,
+  OverdueInvoices, Returns, Reps. Non-text filters run first, text filter runs
+  on the scoped array before pagination.
+- Customer/supplier/invoice name resolution moved to `useMemo` Maps in Cash,
+  Credit, Payments, Returns and the supplier tabs (removes O(N²) `.find`).
+- Pickers: `SearchableCustomer` and `SearchableProductCombobox` now wrap
+  `SearchableSelect` (price/stock/balance display kept); bulk matrix product
+  filter uses `useTextFilter`.
+- `useAuditLogs`: client-side search uses `filterByText`; the 500-row cap stays.
+
+### Acceptance criteria
+- [x] `احمد`↔`أحمد`, `مصطفي`↔`مصطفى`, `فاطمه`↔`فاطمة`
+- [x] `010 1234` matches `+201012345678` and `01012345678` (tables + pickers)
+- [x] `محمد علي` matches `محمد أحمد علي` (tables + pickers)
+- [x] Customer name/phone typed in Cash/Credit filters invoice rows
+- [x] No raw `toLowerCase().includes` search left under `src/features`
+- [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
+- [x] Reviewer pass on the diff (PASS WITH NOTES: fixed row-serials to use filtered counts in Cash/Credit/Returns, removed searchable `'-'` supplier fallback, searched payment method by displayed label, added `disabled` to `SearchableCustomer`, made `SearchableSelect` honor LTR dir; remaining notes: inline filter callbacks defeat memoization but are safe, some pre-existing `any` remains outside changed search logic)
+- [ ] Commit + push `main`; Vercel production READY

@@ -515,6 +515,8 @@ export type Database = {
       }
       invoice_lines: {
         Row: {
+          base_qty: number
+          conversion_factor: number
           created_at: string
           id: string
           invoice_id: string
@@ -523,10 +525,14 @@ export type Database = {
           owner_id: string
           product_id: string
           qty: number
+          sold_unit_type: string
           unit: string | null
+          unit_label: string | null
           unit_price: number
         }
         Insert: {
+          base_qty?: number
+          conversion_factor?: number
           created_at?: string
           id?: string
           invoice_id: string
@@ -535,10 +541,14 @@ export type Database = {
           owner_id: string
           product_id: string
           qty: number
+          sold_unit_type?: string
           unit?: string | null
+          unit_label?: string | null
           unit_price: number
         }
         Update: {
+          base_qty?: number
+          conversion_factor?: number
           created_at?: string
           id?: string
           invoice_id?: string
@@ -547,7 +557,9 @@ export type Database = {
           owner_id?: string
           product_id?: string
           qty?: number
+          sold_unit_type?: string
           unit?: string | null
+          unit_label?: string | null
           unit_price?: number
         }
         Relationships: [
@@ -703,48 +715,63 @@ export type Database = {
           batch_number: string | null
           category: string | null
           expiry_date: string | null
+          has_package: boolean
           id: string
           is_active: boolean
           min_stock_alert: number
           name_ar: string
           name_en: string | null
           owner_id: string
+          package_cost: number
+          package_price: number
+          package_unit: string | null
           price: number
           sku: string | null
           sort_order: number
           unit: string | null
+          units_per_package: number
           updated_at: string
         }
         Insert: {
           batch_number?: string | null
           category?: string | null
           expiry_date?: string | null
+          has_package?: boolean
           id?: string
           is_active?: boolean
           min_stock_alert?: number
           name_ar: string
           name_en?: string | null
           owner_id?: string
+          package_cost?: number
+          package_price?: number
+          package_unit?: string | null
           price: number
           sku?: string | null
           sort_order?: number
           unit?: string | null
+          units_per_package?: number
           updated_at?: string
         }
         Update: {
           batch_number?: string | null
           category?: string | null
           expiry_date?: string | null
+          has_package?: boolean
           id?: string
           is_active?: boolean
           min_stock_alert?: number
           name_ar?: string
           name_en?: string | null
           owner_id?: string
+          package_cost?: number
+          package_price?: number
+          package_unit?: string | null
           price?: number
           sku?: string | null
           sort_order?: number
           unit?: string | null
+          units_per_package?: number
           updated_at?: string
         }
         Relationships: []
@@ -794,35 +821,47 @@ export type Database = {
       sales_return_lines: {
         Row: {
           avg_cost_snapshot: number
+          base_qty: number
           condition: string
+          conversion_factor: number
           created_at: string
           id: string
           line_total: number | null
           product_id: string
           qty: number
           return_id: string
+          sold_unit_type: string
+          unit_label: string | null
           unit_price: number
         }
         Insert: {
           avg_cost_snapshot?: number
+          base_qty?: number
           condition: string
+          conversion_factor?: number
           created_at?: string
           id?: string
           line_total?: number | null
           product_id: string
           qty: number
           return_id: string
+          sold_unit_type?: string
+          unit_label?: string | null
           unit_price: number
         }
         Update: {
           avg_cost_snapshot?: number
+          base_qty?: number
           condition?: string
+          conversion_factor?: number
           created_at?: string
           id?: string
           line_total?: number | null
           product_id?: string
           qty?: number
           return_id?: string
+          sold_unit_type?: string
+          unit_label?: string | null
           unit_price?: number
         }
         Relationships: [
@@ -1014,7 +1053,9 @@ export type Database = {
       }
       supplier_purchase_lines: {
         Row: {
+          base_qty: number
           batch_number: string | null
+          conversion_factor: number
           created_at: string
           expiry_date: string | null
           id: string
@@ -1023,10 +1064,14 @@ export type Database = {
           product_id: string
           purchase_id: string
           qty: number
+          sold_unit_type: string
           unit_cost: number
+          unit_label: string | null
         }
         Insert: {
+          base_qty?: number
           batch_number?: string | null
+          conversion_factor?: number
           created_at?: string
           expiry_date?: string | null
           id?: string
@@ -1035,10 +1080,14 @@ export type Database = {
           product_id: string
           purchase_id: string
           qty: number
+          sold_unit_type?: string
           unit_cost: number
+          unit_label?: string | null
         }
         Update: {
+          base_qty?: number
           batch_number?: string | null
+          conversion_factor?: number
           created_at?: string
           expiry_date?: string | null
           id?: string
@@ -1047,7 +1096,9 @@ export type Database = {
           product_id?: string
           purchase_id?: string
           qty?: number
+          sold_unit_type?: string
           unit_cost?: number
+          unit_label?: string | null
         }
         Relationships: [
           {
@@ -1579,17 +1630,21 @@ export type Database = {
           category: string
           days_to_expiry: number
           expiry_date: string
+          has_package: boolean
           is_active: boolean
           min_stock_alert: number
           name_ar: string
           name_en: string
           on_hand: number
+          package_price: number
+          package_unit: string
           price: number
           product_id: string
           reserved_qty: number
           sku: string
           stock_value: number
           unit: string
+          units_per_package: number
         }[]
       }
       provision_user_role: { Args: { p_user_id: string }; Returns: undefined }
@@ -1665,6 +1720,18 @@ export type Database = {
         }[]
       }
       rep_has_permission: { Args: { p_key: string }; Returns: boolean }
+      resolve_line_packaging: {
+        Args: {
+          p_product_id: string
+          p_sold_unit_type?: string
+          p_unit_label?: string
+        }
+        Returns: {
+          conversion_factor: number
+          sold_unit_type: string
+          unit_label: string
+        }[]
+      }
       save_cash_invoice: {
         Args: { p_invoice: Json; p_lines: Json }
         Returns: string

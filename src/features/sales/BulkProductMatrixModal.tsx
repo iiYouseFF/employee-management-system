@@ -1,9 +1,17 @@
 import { useState, useMemo } from 'react'
 import Modal from '@/shared/ui/Modal'
-import { formatNumber } from '@/shared/lib/format'
+import { formatNumber, formatPackagedStock, fromPiastres, toPiastres } from '@/shared/lib/format'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import { useProducts, type Product } from '@/features/products/useProducts'
 import { useProductStock, type ProductStockRow } from '@/features/inventory/useInventory'
-import { productUnitOptions, resolveProductUnit } from '@/shared/lib/productUnits'
+import {
+  productUnitOptions,
+  resolveProductUnit,
+  packageSelectorLabel,
+  singleUnitSelectorLabel,
+} from '@/shared/lib/productUnits'
+
+export type MatrixUnitType = 'unit' | 'package'
 
 export interface BulkMatrixLine {
   product_id: string
@@ -17,6 +25,8 @@ export interface BulkMatrixLine {
   available_qty: number
   reserved_qty: number
   on_hand: number
+  sold_unit_type: MatrixUnitType
+  conversion_factor: number
   expiry_date?: string
   batch_number?: string
 }
@@ -32,10 +42,11 @@ interface BulkProductMatrixModalProps {
     qty: number
     unit_price?: number
     unit?: string
+    sold_unit_type?: MatrixUnitType
     condition?: 'salable' | 'damaged'
   }>
   onClose: () => void
-  onCommit: (selectedLines: BulkMatrixLine[]) => void
+  onCommit: (selectedLines: BulkMatrixLine[]) => void | Promise<void>
 }
 
 interface MatrixEntry {
@@ -43,6 +54,40 @@ interface MatrixEntry {
   price: string
   condition: 'salable' | 'damaged'
   unit?: string
+  sold_unit_type?: MatrixUnitType
+  expiry_date?: string
+  batch_number?: string
+}
+
+function productHasPackage(product?: Product | null): boolean {
+  return Boolean(product?.has_package) && Number(product?.units_per_package) > 1
+}
+
+function defaultMatrixUnitType(
+  product: Product | undefined,
+  mode: BulkProductMatrixModalProps['mode']
+): MatrixUnitType {
+  return mode === 'sale' && productHasPackage(product) ? 'package' : 'unit'
+}
+
+function matrixConversion(product: Product, type: MatrixUnitType): number {
+  return productHasPackage(product) && type === 'package' ? Number(product.units_per_package) : 1
+}
+
+function matrixUnitLabel(product: Product, type: MatrixUnitType): string {
+  if (productHasPackage(product) && type === 'package') {
+    return String(product.package_unit || '').trim() || 'كرتونة'
+  }
+  return resolveProductUnit(product.unit)
+}
+
+function matrixUnitPrice(product: Product, type: MatrixUnitType): number {
+  if (productHasPackage(product) && type === 'package') {
+    const packagePrice = Number(product.package_price) || 0
+    if (packagePrice > 0) return packagePrice
+    return fromPiastres(Math.round(toPiastres(product.price) * Number(product.units_per_package)))
+  }
+  return Number(product.price) || 0
 }
 
 export default function BulkProductMatrixModal({
@@ -76,11 +121,14 @@ export default function BulkProductMatrixModal({
     // Seed with existing lines if provided
     for (const line of initialLines) {
       if (line.product_id) {
+        const product = products.find((p) => p.id === line.product_id)
+        const type: MatrixUnitType = line.sold_unit_type || defaultMatrixUnitType(product, mode)
         initial[line.product_id] = {
           qty: line.qty > 0 ? String(line.qty) : '',
           price: line.unit_price !== undefined ? String(line.unit_price) : '',
           condition: line.condition || 'salable',
-          unit: line.unit || resolveProductUnit(products.find((p) => p.id === line.product_id)?.unit),
+          unit: line.unit || (product ? matrixUnitLabel(product, type) : ''),
+          sold_unit_type: type,
         }
       }
     }
@@ -91,6 +139,7 @@ export default function BulkProductMatrixModal({
   const [selectedCategory, setSelectedCategory] = useState('all')
   const [onlySelected, setOnlySelected] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
 
   // Unique categories
   const categories = useMemo(() => {
@@ -102,7 +151,7 @@ export default function BulkProductMatrixModal({
   }, [products])
 
   // Filter products
-  const filteredProducts = useMemo(() => {
+  const scopedProducts = useMemo(() => {
     return products.filter((p) => {
       if (!p.is_active && mode !== 'return') return false
 
@@ -112,17 +161,15 @@ export default function BulkProductMatrixModal({
 
       if (selectedCategory !== 'all' && p.category !== selectedCategory) return false
 
-      if (search.trim()) {
-        const q = search.toLowerCase()
-        const matchAr = p.name_ar.toLowerCase().includes(q)
-        const matchEn = (p.name_en || '').toLowerCase().includes(q)
-        const matchSku = (p.sku || '').toLowerCase().includes(q)
-        if (!matchAr && !matchEn && !matchSku) return false
-      }
-
       return true
     })
-  }, [products, entries, onlySelected, selectedCategory, search, mode])
+  }, [products, entries, onlySelected, selectedCategory, mode])
+
+  const filteredProducts = useTextFilter(
+    scopedProducts,
+    search,
+    (p) => [p.name_ar, p.name_en, p.sku, p.category],
+  )
 
   const handleQtyChange = (productId: string, val: string) => {
     setEntries((prev) => {
@@ -154,12 +201,41 @@ export default function BulkProductMatrixModal({
     })
   }
 
+  const handleUnitTypeChange = (product: Product, type: MatrixUnitType) => {
+    setEntries((prev) => {
+      const cur = prev[product.id] || { qty: '', price: '', condition: 'salable' }
+      return {
+        ...prev,
+        [product.id]: {
+          ...cur,
+          sold_unit_type: type,
+          unit: matrixUnitLabel(product, type),
+          price: String(matrixUnitPrice(product, type)),
+        },
+      }
+    })
+  }
+
   const handleConditionChange = (productId: string, condition: 'salable' | 'damaged') => {
     setEntries((prev) => {
       const cur = prev[productId] || { qty: '', price: '', condition: 'salable' }
       return {
         ...prev,
         [productId]: { ...cur, condition },
+      }
+    })
+  }
+
+  const handleReceiveMetaChange = (
+    productId: string,
+    field: 'expiry_date' | 'batch_number',
+    val: string
+  ) => {
+    setEntries((prev) => {
+      const cur = prev[productId] || { qty: '', price: '', condition: 'salable' }
+      return {
+        ...prev,
+        [productId]: { ...cur, [field]: val },
       }
     })
   }
@@ -178,13 +254,16 @@ export default function BulkProductMatrixModal({
       if (q > 0) {
         count += 1
         tQty += q
-        const pr = entry.price !== '' ? parseFloat(entry.price) : Number(p.price || 0)
+        const type: MatrixUnitType = entry.sold_unit_type || defaultMatrixUnitType(p, mode)
+        const conversion = matrixConversion(p, type)
+        const baseQty = Math.round(q * conversion * 10000) / 10000
+        const pr = entry.price !== '' ? parseFloat(entry.price) : matrixUnitPrice(p, type)
         tAmt += q * (isNaN(pr) ? 0 : pr)
 
         if (mode === 'sale' && !allowNegativeStock) {
           const st = stockMap.get(p.id)
           const atp = st ? Number(st.available_qty ?? st.on_hand) : 0
-          if (q > atp) {
+          if (baseQty > atp) {
             invalid = true
           }
         }
@@ -199,7 +278,7 @@ export default function BulkProductMatrixModal({
     }
   }, [products, entries, mode, allowNegativeStock, stockMap])
 
-  const handleCommit = () => {
+  const handleCommit = async () => {
     setErrorMsg('')
     const linesToCommit: BulkMatrixLine[] = []
 
@@ -208,14 +287,17 @@ export default function BulkProductMatrixModal({
       if (!entry) continue
       const q = parseFloat(entry.qty)
       if (q > 0) {
-        const pr = entry.price !== '' ? parseFloat(entry.price) : Number(p.price || 0)
+        const type: MatrixUnitType = entry.sold_unit_type || defaultMatrixUnitType(p, mode)
+        const conversion = matrixConversion(p, type)
+        const baseQty = Math.round(q * conversion * 10000) / 10000
+        const pr = entry.price !== '' ? parseFloat(entry.price) : matrixUnitPrice(p, type)
         const st = stockMap.get(p.id)
         const onHand = st ? Number(st.on_hand) : 0
         const reserved = st ? Number(st.reserved_qty || 0) : 0
         const atp = st ? Number(st.available_qty ?? (onHand - reserved)) : 0
 
-        if (mode === 'sale' && !allowNegativeStock && q > atp) {
-          setErrorMsg(`الكمية المطلوبة للصنف "${p.name_ar}" (${q}) تتجاوز المتاح للطلب ATP (${atp})`)
+        if (mode === 'sale' && !allowNegativeStock && baseQty > atp) {
+          setErrorMsg(`الكمية المطلوبة للصنف "${p.name_ar}" (${baseQty}) تتجاوز المتاح للطلب ATP (${atp})`)
           return
         }
 
@@ -225,14 +307,18 @@ export default function BulkProductMatrixModal({
           product_id: p.id,
           product_name: p.name_ar,
           sku: p.sku,
-          unit: resolveProductUnit(entry.unit ?? p.unit),
+          unit: matrixUnitLabel(p, type),
           qty: q,
           unit_price: unitPrice,
           condition: entry.condition || 'salable',
           available_qty: atp,
           reserved_qty: reserved,
           on_hand: onHand,
+          sold_unit_type: type,
+          conversion_factor: conversion,
           line_total: q * unitPrice,
+          expiry_date: entry.expiry_date || undefined,
+          batch_number: entry.batch_number?.trim() || undefined,
         })
       }
     }
@@ -242,8 +328,15 @@ export default function BulkProductMatrixModal({
       return
     }
 
-    onCommit(linesToCommit)
-    onClose()
+    setIsSubmitting(true)
+    try {
+      await onCommit(linesToCommit)
+      onClose()
+    } catch (err: unknown) {
+      setErrorMsg((err as Error)?.message || 'تعذر تنفيذ العملية، يرجى المحاولة مرة أخرى')
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const modalTitle =
@@ -346,22 +439,37 @@ export default function BulkProductMatrixModal({
                 <th className="py-2.5 px-2 text-center w-28">
                   {mode === 'receive' ? 'سعر الشراء (ج.م)' : 'سعر الوحدة (ج.م)'}
                 </th>
+                {mode === 'receive' && (
+                  <>
+                    <th className="py-2.5 px-2 text-center w-32">تاريخ الصلاحية</th>
+                    <th className="py-2.5 px-2 text-center w-28">التشغيلة (Batch)</th>
+                  </>
+                )}
                 <th className="py-2.5 px-3 text-end w-28">الإجمالي</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredProducts.map((p) => {
                 const entry = entries[p.id] || { qty: '', price: '', condition: 'salable' }
+                const type: MatrixUnitType = entry.sold_unit_type || defaultMatrixUnitType(p, mode)
+                const conversion = matrixConversion(p, type)
                 const q = parseFloat(entry.qty) || 0
-                const pr = entry.price !== '' ? parseFloat(entry.price) : Number(p.price || 0)
+                const baseQty = Math.round(q * conversion * 10000) / 10000
+                const pr = entry.price !== '' ? parseFloat(entry.price) : matrixUnitPrice(p, type)
                 const lineTotal = q * (isNaN(pr) ? 0 : pr)
 
                 const st = stockMap.get(p.id)
                 const onHand = st ? Number(st.on_hand) : 0
                 const reserved = st ? Number(st.reserved_qty || 0) : 0
                 const atp = st ? Number(st.available_qty ?? (onHand - reserved)) : 0
+                const stockLabel = formatPackagedStock(atp, {
+                  hasPackage: p.has_package,
+                  packageUnit: p.package_unit,
+                  unitsPerPackage: p.units_per_package,
+                  baseUnit: p.unit,
+                })
 
-                const isExceedingAtp = mode === 'sale' && !allowNegativeStock && q > atp
+                const isExceedingAtp = mode === 'sale' && !allowNegativeStock && baseQty > atp
                 const isRowActive = q > 0
 
                 return (
@@ -386,19 +494,33 @@ export default function BulkProductMatrixModal({
 
                     {/* Unit */}
                     <td className="py-2 px-2 text-center text-slate-500">
-                      {mode === 'sale' ? (
-                        <select
-                          value={resolveProductUnit(entry.unit ?? p.unit)}
-                          onChange={(e) => handleUnitChange(p.id, e.target.value)}
-                          className="app-input !py-1 !min-h-0 h-8 text-xs w-full"
-                          aria-label={`وحدة ${p.name_ar}`}
-                        >
-                          {productUnitOptions(entry.unit ?? p.unit).map((unit) => (
-                            <option key={unit} value={unit}>{unit}</option>
-                          ))}
-                        </select>
+                      {mode !== 'receive' ? (
+                        productHasPackage(p) ? (
+                          <select
+                            value={type}
+                            onChange={(e) => handleUnitTypeChange(p, e.target.value as MatrixUnitType)}
+                            className="app-input !py-1 !min-h-0 h-8 text-xs w-full"
+                            aria-label={`وحدة ${p.name_ar}`}
+                          >
+                            <option value="package">
+                              {packageSelectorLabel(p.package_unit, p.units_per_package, p.unit)}
+                            </option>
+                            <option value="unit">{singleUnitSelectorLabel(p.unit)}</option>
+                          </select>
+                        ) : (
+                          <select
+                            value={resolveProductUnit(entry.unit ?? p.unit)}
+                            onChange={(e) => handleUnitChange(p.id, e.target.value)}
+                            className="app-input !py-1 !min-h-0 h-8 text-xs w-full"
+                            aria-label={`وحدة ${p.name_ar}`}
+                          >
+                            {productUnitOptions(entry.unit ?? p.unit).map((unit) => (
+                              <option key={unit} value={unit}>{unit}</option>
+                            ))}
+                          </select>
+                        )
                       ) : (
-                        p.unit || 'وحدة'
+                        matrixUnitLabel(p, type) || 'وحدة'
                       )}
                     </td>
 
@@ -407,15 +529,16 @@ export default function BulkProductMatrixModal({
                       <>
                         <td className="py-2 px-2 text-center font-mono">
                           <span
-                            className={`px-2 py-0.5 rounded text-xs font-bold ${
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold ${
                               atp <= 0
                                 ? 'bg-rose-100 text-rose-800'
                                 : atp < 10
                                 ? 'bg-amber-100 text-amber-800'
                                 : 'bg-emerald-100 text-emerald-800'
                             }`}
+                            title={`المتاح: ${stockLabel}`}
                           >
-                            {formatNumber(atp)}
+                            {stockLabel}
                           </span>
                         </td>
                         <td className="py-2 px-2 text-center font-mono text-slate-500">
@@ -432,8 +555,8 @@ export default function BulkProductMatrixModal({
 
                     {/* Receive Mode Stock Info */}
                     {mode === 'receive' && (
-                      <td className="py-2 px-2 text-center font-mono font-semibold text-slate-700">
-                        {formatNumber(onHand)}
+                      <td className="py-2 px-2 text-center font-mono font-semibold text-slate-700 whitespace-nowrap">
+                        {formatNumber(onHand)} <span className="text-[11px] font-sans text-slate-500">{resolveProductUnit(p.unit)}</span>
                       </td>
                     )}
 
@@ -469,6 +592,11 @@ export default function BulkProductMatrixModal({
                           تجاوز ATP
                         </span>
                       )}
+                      {!isExceedingAtp && conversion > 1 && q > 0 && (
+                        <span className="block text-[10px] text-slate-500 mt-0.5 font-mono">
+                          = {formatNumber(baseQty)} {resolveProductUnit(p.unit)}
+                        </span>
+                      )}
                     </td>
 
                     {/* Unit Price Input */}
@@ -477,11 +605,37 @@ export default function BulkProductMatrixModal({
                         type="number"
                         min="0"
                         step="any"
-                        value={entry.price !== '' ? entry.price : p.price}
+                        value={entry.price !== '' ? entry.price : matrixUnitPrice(p, type)}
                         onChange={(e) => handlePriceChange(p.id, e.target.value)}
                         className="excel-input text-center text-xs font-mono font-semibold"
                       />
                     </td>
+
+                    {/* Receive Mode: Optional Expiry & Batch */}
+                    {mode === 'receive' && (
+                      <>
+                        <td className="py-1 px-1.5 text-center">
+                          <input
+                            type="date"
+                            aria-label={`تاريخ صلاحية ${p.name_ar}`}
+                            value={entry.expiry_date || ''}
+                            onChange={(e) => handleReceiveMetaChange(p.id, 'expiry_date', e.target.value)}
+                            className="excel-input text-center text-[11px]"
+                          />
+                        </td>
+                        <td className="py-1 px-1.5 text-center">
+                          <input
+                            type="text"
+                            aria-label={`رقم تشغيلة ${p.name_ar}`}
+                            value={entry.batch_number || ''}
+                            onChange={(e) => handleReceiveMetaChange(p.id, 'batch_number', e.target.value)}
+                            dir="ltr"
+                            placeholder="LOT-"
+                            className="excel-input text-center text-[11px] font-mono"
+                          />
+                        </td>
+                      </>
+                    )}
 
                     {/* Line Total */}
                     <td className="py-2 px-3 text-end font-mono font-bold text-slate-800">
@@ -530,17 +684,24 @@ export default function BulkProductMatrixModal({
             <button
               type="button"
               onClick={onClose}
+              disabled={isSubmitting}
               className="app-btn app-btn-ghost text-xs px-4 flex-1 sm:flex-initial"
             >
               إلغاء
             </button>
             <button
               type="button"
-              onClick={handleCommit}
-              disabled={hasInvalidRows || selectedCount === 0}
+              onClick={() => void handleCommit()}
+              disabled={isSubmitting || hasInvalidRows || selectedCount === 0}
               className="app-btn app-btn-primary text-xs px-6 font-bold flex-1 sm:flex-initial"
             >
-              إدراج {selectedCount > 0 ? `(${selectedCount}) أصناف` : ''} في الفاتورة
+              {isSubmitting
+                ? 'جاري الحفظ...'
+                : mode === 'receive'
+                ? `تأكيد استلام ${selectedCount > 0 ? `(${selectedCount}) أصناف` : ''}`
+                : mode === 'return'
+                ? `تأكيد مرتجع ${selectedCount > 0 ? `(${selectedCount}) أصناف` : ''}`
+                : `إدراج ${selectedCount > 0 ? `(${selectedCount}) أصناف` : ''} في الفاتورة`}
             </button>
           </div>
         </div>

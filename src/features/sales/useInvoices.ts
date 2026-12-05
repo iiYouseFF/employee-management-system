@@ -320,6 +320,10 @@ export interface InvoiceDetailLine {
   line_total: number
   /** Unit chosen on the invoice line; legacy rows fall back to the product unit. */
   unit: string | null
+  /** Explicit unit label stored with the line (package/carton names). */
+  unit_label: string | null
+  sold_unit_type: 'unit' | 'package'
+  conversion_factor: number
   product: {
     name_ar: string | null
     name_en: string | null
@@ -397,7 +401,7 @@ export async function fetchInvoiceDetails(
 
   const { data: lineRows, error: linesError } = await supabase
     .from('invoice_lines')
-    .select('id,qty,unit_price,line_total,unit,products(name_ar,name_en,sku,unit)')
+    .select('id,qty,unit_price,line_total,unit,unit_label,sold_unit_type,conversion_factor,products(name_ar,name_en,sku,unit)')
     .eq('invoice_type', invoiceType)
     .eq('invoice_id', invoiceId)
     .order('created_at', { ascending: true })
@@ -412,6 +416,15 @@ export async function fetchInvoiceDetails(
       unit_price: asNumber(row.unit_price),
       line_total: asNumber(row.line_total),
       unit: resolveProductUnit(row.unit ? String(row.unit) : product.unit ? String(product.unit) : null),
+      unit_label: row.unit_label
+        ? String(row.unit_label)
+        : row.unit
+          ? String(row.unit)
+          : product.unit
+            ? String(product.unit)
+            : null,
+      sold_unit_type: row.sold_unit_type === 'package' ? 'package' : 'unit',
+      conversion_factor: asNumber(row.conversion_factor) || 1,
       product: Object.keys(product).length
         ? {
             name_ar: product.name_ar ? String(product.name_ar) : null,

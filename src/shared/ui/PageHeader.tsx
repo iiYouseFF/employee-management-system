@@ -9,8 +9,8 @@ interface PageHeaderProps {
 
 export default function PageHeader({ title, subtitle, count, actions }: PageHeaderProps) {
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div className="min-w-0">
+    <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+      <div className="min-w-0 md:flex-1 md:min-w-[240px]">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="app-page-title">{title}</h2>
           {count !== undefined && count !== null && count !== '' && (
@@ -21,7 +21,11 @@ export default function PageHeader({ title, subtitle, count, actions }: PageHead
         </div>
         {subtitle && <p className="app-page-subtitle mt-1">{subtitle}</p>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2 min-w-0 md:justify-end">
+          {actions}
+        </div>
+      )}
     </div>
   )
 }

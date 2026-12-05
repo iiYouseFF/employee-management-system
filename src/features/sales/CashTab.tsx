@@ -15,12 +15,13 @@ import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import {
   useCashInvoices,
   useCreditInvoices,
   useCustomers,
 } from '@/features/sales/useInvoices'
-import { useProducts } from '@/features/products/useProducts'
+import { useProducts, type Product } from '@/features/products/useProducts'
 import {
   useSaveCashInvoice,
   useDeleteCashInvoiceWithStock,
@@ -50,7 +51,7 @@ function CashInvoiceModal({
   invoice: Record<string, unknown>
   reps: { id: string; name: string }[]
   customers: { id: string; name: string; representative_id?: string | null }[]
-  products: { id: string; name_ar: string; name_en: string | null; sku: string | null; unit: string | null; price: number; is_active: boolean }[]
+  products: Product[]
   stockMap: Record<string, number>
   onClose: () => void
   onSaved: (msg: string, savedInvoiceId?: string, status?: 'draft' | 'confirmed' | 'cancelled', isNew?: boolean) => void
@@ -97,6 +98,8 @@ function CashInvoiceModal({
       qty: Number(l.qty),
       line_total: Number(l.line_total),
       on_hand: stockMap[l.product_id as string] ?? 0,
+      sold_unit_type: l.sold_unit_type === 'package' ? 'package' : 'unit',
+      conversion_factor: Number(l.conversion_factor) || 1,
     }))
     setLines(mapped.length ? mapped : [])
     setLinesReady(true)
@@ -122,6 +125,8 @@ function CashInvoiceModal({
       qty: ml.qty,
       line_total: ml.line_total,
       on_hand: ml.available_qty ?? stockMap[ml.product_id] ?? 0,
+      sold_unit_type: ml.sold_unit_type || 'unit',
+      conversion_factor: Number(ml.conversion_factor) || 1,
     }))
     setLines((prev) => {
       const filtered = prev.filter((p) => p.product_id && p.qty > 0)
@@ -142,7 +147,15 @@ function CashInvoiceModal({
     }
 
     const validLines: InvoiceLine[] = meaningfulLines
-      .map((l) => ({ product_id: l.product_id, qty: l.qty, unit_price: l.unit_price, unit: l.unit }))
+      .map((l) => ({
+        product_id: l.product_id,
+        qty: l.qty,
+        unit_price: l.unit_price,
+        unit: l.unit,
+        unit_label: l.unit,
+        sold_unit_type: l.sold_unit_type,
+        conversion_factor: l.conversion_factor,
+      }))
 
     if (validLines.length === 0) {
       setErr('أضف صنفاً واحداً على الأقل للفاتورة')
@@ -283,7 +296,7 @@ function CashInvoiceModal({
           </div>
           {linesReady ? (
             <InvoiceLineEditor
-              products={products as Parameters<typeof InvoiceLineEditor>[0]['products']}
+              products={products}
               stockMap={stockMap}
               initialLines={lines.length ? lines : undefined}
               onChange={setLines}
@@ -376,8 +389,16 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
 
   const openDetails = (invoice: Record<string, unknown>) => setViewingId(String(invoice.id))
 
+  const customerById = useMemo(() => {
+    const map = new Map<string, { name: string; phone: string | null }>()
+    for (const c of customers as { id: string; name: string; phone?: string | null }[]) {
+      map.set(c.id, { name: c.name, phone: c.phone ?? null })
+    }
+    return map
+  }, [customers])
+
   const customerName = (id?: string | null) =>
-    (customers as { id: string; name: string }[]).find((c) => c.id === id)?.name || '-'
+    (id ? customerById.get(id)?.name : undefined) || '-'
 
   const repName = (id?: string | null) =>
     reps.find((r) => r.id === id)?.name || '-'
@@ -385,16 +406,24 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
   const [searchTerm, setSearchTerm] = useState('')
   const { preset, from, to, setPreset, setFrom, setTo, reset } = useDatePreset('all')
 
-  const filteredInvoices = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
+  const dateScopedInvoices = useMemo(() => {
     return (invoices as Record<string, unknown>[]).filter((inv) => {
       const date = String(inv.date || '')
       if (from && date < from) return false
       if (to && date > to) return false
-      if (!term) return true
-      return String(inv.invoice_no || '').toLowerCase().includes(term)
+      return true
     })
-  }, [invoices, searchTerm, from, to])
+  }, [invoices, from, to])
+
+  const filteredInvoices = useTextFilter(
+    dateScopedInvoices,
+    searchTerm,
+    (inv) => [
+      String(inv.invoice_no || ''),
+      customerById.get(String(inv.customer_id || ''))?.name,
+    ],
+    (inv) => [customerById.get(String(inv.customer_id || ''))?.phone],
+  )
 
   const filteredTotal = filteredInvoices.reduce(
     (sum: number, inv: Record<string, unknown>) => sum + parseFloat(String(inv.amount || 0)),
@@ -567,7 +596,7 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
                   </td>
                 )}
                 <td className="text-center text-xs text-slate-400 font-mono">
-                  {invoices.length - ((currentPage - 1) * pageSize + idx)}
+                  {filteredInvoices.length - ((currentPage - 1) * pageSize + idx)}
                 </td>
                 <td className="text-center text-xs text-slate-600 font-medium whitespace-nowrap">
                   {formatDate(invoice.date as string)}

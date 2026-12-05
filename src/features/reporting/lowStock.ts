@@ -15,6 +15,9 @@ export function toLowStockReportRows(rows: ProductStockRow[]): LowStockReportRow
     available_qty: Number(row.available_qty) || 0,
     min_stock_alert: Number(row.min_stock_alert) || undefined,
     alert_status: row.alert_status,
+    has_package: row.has_package,
+    package_unit: row.package_unit,
+    units_per_package: row.units_per_package,
   }))
 }
 

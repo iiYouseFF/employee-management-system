@@ -1,5 +1,5 @@
 import { generatePdfFromHtml, printHtml, sharePdfBlobViaWhatsApp, type PaperSize } from '@/shared/lib/pdfShare'
-import { formatNumber } from '@/shared/lib/format'
+import { formatNumber, formatPackagedStock } from '@/shared/lib/format'
 import type { StatementRow } from '@/features/statements/useStatements'
 import type { Product } from '@/features/products/useProducts'
 import type { Report, Cell } from '@/features/reporting/report'
@@ -30,6 +30,7 @@ export interface UnifiedReportTemplateInput {
   bodyHtml: string
   notes?: string
   footerStamp?: string
+  footerDate?: string
   dir?: 'rtl' | 'ltr'
 }
 
@@ -230,7 +231,7 @@ export function buildUnifiedReportTemplate(input: UnifiedReportTemplateInput): s
     : ''
   const notesHtml = input.notes ? `<div class="pdf-notes">${esc(input.notes)}</div>` : ''
   const footerStamp = input.footerStamp ?? 'مستند صادر من النظام'
-  const issueDate = new Date().toLocaleDateString('ar-EG')
+  const issueDate = input.footerDate ?? new Date().toLocaleDateString('ar-EG')
 
   return `
     <div class="pdf-root" dir="${dir}">
@@ -572,8 +573,8 @@ export function buildProductCatalogHtml({
           <td dir="ltr" style="text-align:start;">${esc(p.name_en || '-')}</td>
           <td>${esc(p.sku || '-')}</td>
           <td>${esc(p.category || '-')}</td>
-          <td>${esc(p.unit || 'قطعة')}</td>
-          <td class="num" style="font-weight:800;">${esc(fmtMoney(p.price))}</td>
+          <td>${esc(p.unit || 'قطعة')}${p.has_package && Number(p.units_per_package) > 1 ? `<div style="font-size:9px;color:#64748b;font-weight:600;">${esc(p.package_unit || 'كرتونة')} = ${esc(formatNumber(p.units_per_package))}</div>` : ''}</td>
+          <td class="num" style="font-weight:800;">${esc(fmtMoney(p.price))}${p.has_package && Number(p.units_per_package) > 1 ? `<div style="font-size:9px;color:#047857;font-weight:700;">${esc(p.package_unit || 'كرتونة')}: ${esc(fmtMoney(p.package_price))}</div>` : ''}</td>
         </tr>`
       )
       .join('')
@@ -682,6 +683,9 @@ export interface LowStockReportRow {
   available_qty: number
   min_stock_alert?: number | null
   alert_status?: string | null
+  has_package?: boolean | null
+  package_unit?: string | null
+  units_per_package?: number | null
 }
 
 export interface LowStockReportPdfInput {
@@ -720,11 +724,19 @@ export function buildLowStockReportHtml({
               <td class="lowstock-name">
                 ${esc(row.name_ar)}
                 ${row.unit ? `<div class="lowstock-meta">الوحدة: ${esc(row.unit)}</div>` : ''}
+                ${row.has_package && Number(row.units_per_package) > 1 ? `<div class="lowstock-meta">العبوة: ${esc(row.package_unit || 'كرتونة')} = ${esc(formatNumber(Number(row.units_per_package)))} ${esc(row.unit || '')}</div>` : ''}
               </td>
               <td dir="ltr">${esc(row.sku || '-')}</td>
               <td>${esc(row.category || '-')}</td>
               <td class="tabular-nums ${row.alert_status === 'out_of_stock' ? 'lowstock-out' : ''}">
-                ${esc(formatNumber(Number(row.available_qty) || 0))}
+                ${esc(
+                  formatPackagedStock(Number(row.available_qty) || 0, {
+                    hasPackage: row.has_package,
+                    packageUnit: row.package_unit,
+                    unitsPerPackage: row.units_per_package,
+                    baseUnit: row.unit,
+                  })
+                )}
               </td>
               <td class="tabular-nums">${esc(formatNumber(Number(row.min_stock_alert ?? LOW_STOCK_THRESHOLD) || LOW_STOCK_THRESHOLD))}</td>
               <td><span class="lowstock-order-box"></span></td>
@@ -779,11 +791,175 @@ export async function shareLowStockWhatsApp(input: LowStockReportPdfInput) {
   return sharePdfBlobViaWhatsApp({ blob, filename, message })
 }
 
+// ─── Current stock snapshot (products with an on-hand balance) ───────────────
+export interface CurrentStockReportRow {
+  name_ar: string
+  name_en?: string | null
+  sku?: string | null
+  category?: string | null
+  unit?: string | null
+  on_hand: number
+  reserved_qty?: number | null
+  available_qty: number
+  avg_cost: number
+  stock_value: number
+}
+
+export interface CurrentStockReportPdfInput {
+  rows: CurrentStockReportRow[]
+  companyName?: string
+  dir?: 'rtl' | 'ltr'
+}
+
+const CURRENT_STOCK_REPORT_CSS = `
+  .current-stock-table { table-layout: fixed; }
+  .current-stock-table th, .current-stock-table td { padding: 3px; font-size: 9.5px; }
+  .current-stock-table th.num { white-space: normal; line-height: 1.15; font-size: 8.5px; }
+  .current-stock-table td.num { font-size: 9px; line-height: 1.2; }
+  .current-stock-index { width: 22px; text-align: center; font-weight: 700; }
+  .current-stock-product { width: auto; }
+  .current-stock-unit { width: 30px; }
+  .current-stock-qty { width: 50px; }
+  .current-stock-reserved { width: 42px; }
+  .current-stock-cost { width: 58px; }
+  .current-stock-value { width: 70px; }
+  .current-stock-name { font-weight: 800; }
+  .current-stock-sub {
+    margin-top: 1px; font-size: 9px; font-weight: 600;
+    color: #64748b; line-height: 1.2;
+  }
+`
+
+/**
+ * Snapshot of products that currently have stock on hand.
+ * Products with a zero (or negative) on-hand balance are intentionally omitted.
+ */
+export function buildCurrentStockReportHtml({
+  rows,
+  companyName = 'شركة توريد',
+  dir = 'rtl',
+}: CurrentStockReportPdfInput): string {
+  const lang: UiLang = dir === 'ltr' ? 'en' : 'ar'
+  const reportRows = rows.filter((row) => Number(row.on_hand) > 0)
+  const totalStockValue = reportRows.reduce((sum, row) => sum + (Number(row.stock_value) || 0), 0)
+
+  const rowsHtml = reportRows.length
+    ? reportRows
+        .map((row, index) => {
+          const onHand = Number(row.on_hand) || 0
+          const reserved = Number(row.reserved_qty) || 0
+          const available = Number(row.available_qty ?? onHand) || 0
+          const primaryName = row.name_ar || row.name_en || '—'
+          const secondaryName = row.name_en && row.name_en !== primaryName
+            ? `<div class="current-stock-sub" dir="ltr">${esc(row.name_en)}</div>`
+            : ''
+
+          return `
+            <tr>
+              <td class="current-stock-index">${esc(formatNumber(index + 1))}</td>
+              <td class="current-stock-product">
+                <div class="current-stock-name">${esc(primaryName)}</div>
+                ${secondaryName}
+                ${row.sku ? `<div class="current-stock-sub" dir="ltr">${esc(row.sku)}</div>` : ''}
+                ${row.category ? `<div class="current-stock-sub">${esc(t(lang, 'الفئة', 'Category'))}: ${esc(row.category)}</div>` : ''}
+              </td>
+              <td class="current-stock-unit">${esc(row.unit || '—')}</td>
+              <td class="num current-stock-qty">${esc(formatNumber(onHand))}</td>
+              <td class="num current-stock-reserved">${esc(formatNumber(reserved))}</td>
+              <td class="num current-stock-qty">${esc(formatNumber(available))}</td>
+              <td class="num current-stock-cost">${esc(formatNumber(row.avg_cost))}</td>
+              <td class="num current-stock-value">${esc(formatNumber(row.stock_value))}</td>
+            </tr>`
+        })
+        .join('')
+    : `<tr><td colspan="8"><div class="pdf-empty">${esc(
+        t(lang, 'لا توجد أصناف برصيد حالي أكبر من صفر', 'No products with an on-hand balance greater than zero')
+      )}</div></td></tr>`
+
+  const headHtml = [
+    { label: '#', className: 'current-stock-index' },
+    { label: t(lang, 'الصنف', 'Product'), className: 'current-stock-product' },
+    { label: t(lang, 'الوحدة', 'Unit'), className: 'current-stock-unit' },
+    { label: t(lang, 'الرصيد الحالي', 'On hand'), className: 'num current-stock-qty' },
+    { label: t(lang, 'المحجوز', 'Reserved'), className: 'num current-stock-reserved' },
+    { label: t(lang, 'المتاح', 'Available'), className: 'num current-stock-qty' },
+    { label: t(lang, 'متوسط التكلفة (ج.م)', 'Avg. cost (EGP)'), className: 'num current-stock-cost' },
+    { label: t(lang, 'قيمة المخزون (ج.م)', 'Stock value (EGP)'), className: 'num current-stock-value' },
+  ]
+    .map(({ label, className }) => `<th class="${className}">${esc(label)}</th>`)
+    .join('')
+
+  const bodyHtml = `
+    <style>${CURRENT_STOCK_REPORT_CSS}</style>
+    <div class="pdf-table-wrap">
+      <table class="pdf-table current-stock-table">
+        <thead><tr>${headHtml}</tr></thead>
+        <tbody>${rowsHtml}</tbody>
+        <tfoot>
+          <tr class="row-total">
+            <td colspan="7">${esc(
+              t(
+                lang,
+                `الإجمالي (${formatNumber(reportRows.length)} صنف)`,
+                `Total (${formatNumber(reportRows.length)} products)`
+              )
+            )}</td>
+            <td class="num current-stock-value">${esc(formatNumber(totalStockValue))}</td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+  `
+
+  return buildUnifiedReportTemplate({
+    companyName,
+    docBadge: t(lang, 'تقرير الأرصدة الحالية للمخزون', 'Current Stock Report'),
+    meta: [
+      {
+        label: t(lang, 'تاريخ الإصدار', 'Issued on'),
+        value: new Date().toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US'),
+      },
+      { label: t(lang, 'عدد الأصناف', 'Products'), value: formatNumber(reportRows.length) },
+      {
+        label: t(lang, 'إجمالي قيمة المخزون', 'Total stock value'),
+        value: `${formatNumber(totalStockValue)} ${t(lang, 'ج.م', 'EGP')}`,
+      },
+    ],
+    entityTitle: t(lang, 'الأرصدة الحالية للمخزون', 'Current Stock Balances'),
+    entitySubtitle: t(
+      lang,
+      `الأصناف التي رصيدها الحالي أكبر من صفر (${formatNumber(reportRows.length)} صنف)`,
+      `Products with an on-hand balance greater than zero (${formatNumber(reportRows.length)} products)`
+    ),
+    bodyHtml,
+    notes: t(
+      lang,
+      'لا يشمل هذا التقرير الأصناف التي رصيدها صفر أو أقل.',
+      'This report excludes products with a zero or negative on-hand balance.'
+    ),
+    footerStamp: t(lang, 'تقرير أرصدة صادر من النظام', 'Stock report issued by the system'),
+    footerDate: new Date().toLocaleDateString(lang === 'ar' ? 'ar-EG' : 'en-US'),
+    dir,
+  })
+}
+
+export async function printCurrentStockReport(input: CurrentStockReportPdfInput, paperSize?: PaperSize) {
+  return printHtml(
+    buildCurrentStockReportHtml(input),
+    input.dir === 'ltr' ? 'Current Stock Report' : 'تقرير الأرصدة الحالية',
+    input.dir ?? 'rtl',
+    paperSize
+  )
+}
+
 export interface InvoicePdfLine {
   qty: number
   unit_price: number
   line_total: number
   unit?: string | null
+  unit_label?: string | null
+  sold_unit_type?: 'unit' | 'package'
+  conversion_factor?: number
   product: {
     name_ar: string | null
     name_en: string | null
@@ -854,7 +1030,7 @@ export function buildInvoicePdfHtml({
             <tr>
               <td class="num">${esc(index + 1)}</td>
               <td>${esc(productName(line))}</td>
-              <td>${esc(resolveProductUnit(line.unit || line.product?.unit))}</td>
+              <td>${esc(line.unit_label || resolveProductUnit(line.unit || line.product?.unit))}</td>
               <td class="num">${esc(formatNumber(line.qty))}</td>
               <td class="num">${esc(formatNumber(line.unit_price))}</td>
               <td class="num">${esc(fmtMoney(line.line_total))}</td>

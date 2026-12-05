@@ -142,6 +142,75 @@ export function formatNumber(num: NumericInput): string {
   return quantityFormatter.format(Math.round(n * 100) / 100);
 }
 
+/** Formats a quantity together with its unit label (e.g. `3 باكتة`). */
+export function formatQtyWithUnit(qty: NumericInput, unit?: string | null): string {
+  const label = String(unit || '').trim();
+  return `${formatNumber(qty)}${label ? ` ${label}` : ''}`;
+}
+
+export interface PackagedStockOptions {
+  hasPackage?: boolean | null;
+  packageUnit?: string | null;
+  unitsPerPackage?: NumericInput;
+  baseUnit?: string | null;
+}
+
+export interface PackagedStockParts {
+  packages: number;
+  loose: number;
+  unitsPerPackage: number;
+  totalUnits: number;
+  isPackaged: boolean;
+}
+
+/**
+ * Splits a base-unit quantity into full packages + loose base units.
+ * Returns `isPackaged: false` when the product has no valid package conversion.
+ */
+export function splitPackagedStock(
+  totalUnits: NumericInput,
+  options: PackagedStockOptions = {}
+): PackagedStockParts {
+  const rawTotal = typeof totalUnits === 'string' ? Number(totalUnits.replace(/,/g, '').trim()) : totalUnits;
+  const total = Number.isFinite(rawTotal) ? Math.round(Number(rawTotal) * 10000) / 10000 : 0;
+  const per = typeof options.unitsPerPackage === 'string'
+    ? Number(options.unitsPerPackage.replace(/,/g, '').trim())
+    : Number(options.unitsPerPackage);
+  const isPackaged = Boolean(options.hasPackage) && Number.isFinite(per) && per > 1;
+
+  // Negative balances cannot be split into packages; show the base-unit total.
+  if (!isPackaged || total < 0) {
+    return { packages: 0, loose: total, unitsPerPackage: 1, totalUnits: total, isPackaged: false };
+  }
+
+  const packages = Math.floor(total / per);
+  const loose = Math.round((total - packages * per) * 10000) / 10000;
+  return { packages, loose, unitsPerPackage: per, totalUnits: total, isPackaged: true };
+}
+
+/**
+ * Formats base-unit stock as full packages + loose units, e.g.
+ * `8 باكتة + 7 كيس (103 كيس)`; falls back to `103 كيس` when not packaged.
+ */
+export function formatPackagedStock(
+  totalUnits: NumericInput,
+  options: PackagedStockOptions = {}
+): string {
+  const baseLabel = String(options.baseUnit || '').trim();
+  const parts = splitPackagedStock(totalUnits, options);
+  const withBase = (value: number) => `${formatNumber(value)}${baseLabel ? ` ${baseLabel}` : ''}`;
+
+  if (!parts.isPackaged) return withBase(parts.totalUnits);
+
+  const packageLabel = String(options.packageUnit || '').trim() || 'كرتونة';
+  const chunks: string[] = [];
+  if (parts.packages > 0) chunks.push(`${formatNumber(parts.packages)} ${packageLabel}`);
+  if (parts.loose > 0 || parts.packages === 0) chunks.push(withBase(parts.loose));
+
+  const summary = chunks.join(' + ');
+  return parts.packages > 0 ? `${summary} (${withBase(parts.totalUnits)})` : summary;
+}
+
 export const monthNames = [
   'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
   'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'

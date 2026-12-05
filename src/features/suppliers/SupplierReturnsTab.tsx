@@ -4,6 +4,7 @@ import FilterToolbar from '@/shared/ui/FilterToolbar'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import Pagination from '@/shared/ui/Pagination'
 import { useDatePreset } from '@/shared/hooks/useDatePreset'
+import { useTextFilter } from '@/shared/hooks/useTextFilter'
 import { formatMoney } from '@/shared/lib/format'
 import { useProducts } from '@/features/products/useProducts'
 import {
@@ -47,28 +48,39 @@ export default function SupplierReturnsTab({ showToast }: Props) {
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(15)
 
-  const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || '-'
+  const supplierById = useMemo(() => {
+    const map = new Map<string, { name: string; phone: string | null }>()
+    suppliers.forEach((s) => map.set(s.id, { name: s.name, phone: s.phone ?? null }))
+    return map
+  }, [suppliers])
+
+  const supplierName = (id: string) => supplierById.get(id)?.name || '-'
 
   const editingReturn = useMemo(
     () => returns.find((ret) => ret.id === editingId) || null,
     [returns, editingId],
   )
 
-  const filteredReturns = useMemo(() => {
-    const term = searchTerm.trim().toLowerCase()
+  const dateScopedReturns = useMemo(() => {
     return returns.filter((ret) => {
       const date = String(ret.return_date || '')
       if (from && date < from) return false
       if (to && date > to) return false
-      if (!term) return true
-      return [
-        suppliers.find((s) => s.id === ret.supplier_id)?.name || '-',
-        ret.supplier_purchases?.invoice_no,
-        settlementLabel(ret.settlement_method),
-        ret.notes,
-      ].some((value) => String(value || '').toLowerCase().includes(term))
+      return true
     })
-  }, [returns, suppliers, searchTerm, from, to])
+  }, [returns, from, to])
+
+  const filteredReturns = useTextFilter(
+    dateScopedReturns,
+    searchTerm,
+    (ret) => [
+      supplierById.get(ret.supplier_id)?.name,
+      ret.supplier_purchases?.invoice_no,
+      settlementLabel(ret.settlement_method),
+      ret.notes,
+    ],
+    (ret) => [supplierById.get(ret.supplier_id)?.phone],
+  )
 
   const totalReturnAmount = useMemo(
     () => filteredReturns.reduce((sum, ret) => sum + (Number(ret.total_amount) || 0), 0),

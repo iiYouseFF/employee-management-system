@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { supabase } from '@/shared/lib/supabase'
 import { useAuth } from '@/features/auth/useAuth'
+import { filterByText } from '@/shared/hooks/useTextFilter'
 import type { AuditLogEntry, AuditLogFilters } from '@/features/audit/auditLogs.types'
 
 export function useAuditLogs(filters: AuditLogFilters = {}) {
@@ -42,18 +43,16 @@ export function useAuditLogs(filters: AuditLogFilters = {}) {
 
       let entries = (data || []) as AuditLogEntry[]
 
-      // Client-side search for query text across description, actor_name, actor_email, record_id
+      // Client-side search across description, actor, email, record id and table
+      // name. The 500-row cap above still limits the scanned window.
       if (filters.search && filters.search.trim()) {
-        const s = filters.search.trim().toLowerCase()
-        entries = entries.filter((item) => {
-          return (
-            (item.description && item.description.toLowerCase().includes(s)) ||
-            (item.actor_name && item.actor_name.toLowerCase().includes(s)) ||
-            (item.actor_email && item.actor_email.toLowerCase().includes(s)) ||
-            (item.record_id && item.record_id.toLowerCase().includes(s)) ||
-            (item.table_name && item.table_name.toLowerCase().includes(s))
-          )
-        })
+        entries = filterByText(entries, filters.search, (item) => [
+          item.description,
+          item.actor_name,
+          item.actor_email,
+          item.record_id,
+          item.table_name,
+        ])
       }
 
       return entries
