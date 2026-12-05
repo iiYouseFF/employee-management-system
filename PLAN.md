@@ -509,4 +509,4 @@ same everywhere. Track: `feature` (plan approved 2026-12-04 under
 - [x] No raw `toLowerCase().includes` search left under `src/features`
 - [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
 - [x] Reviewer pass on the diff (PASS WITH NOTES: fixed row-serials to use filtered counts in Cash/Credit/Returns, removed searchable `'-'` supplier fallback, searched payment method by displayed label, added `disabled` to `SearchableCustomer`, made `SearchableSelect` honor LTR dir; remaining notes: inline filter callbacks defeat memoization but are safe, some pre-existing `any` remains outside changed search logic)
-- [ ] Commit + push `main`; Vercel production READY
+- [x] Commit `64e5b2c` pushed to `main`; Vercel production `dpl_KymujUt6qJnFbQUMXod9naPZDKPe` READY, aliased to https://tawreed-zeta.vercel.app (HTTP 200)
