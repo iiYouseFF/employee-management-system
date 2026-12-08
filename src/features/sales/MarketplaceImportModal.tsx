@@ -1,8 +1,8 @@
-import { useMemo, useRef, useState, useEffect } from 'react'
+import { useCallback, useMemo, useRef, useState, useEffect } from 'react'
 import Modal from '@/shared/ui/Modal'
 import SearchableSelect from '@/shared/ui/SearchableSelect'
 import { toSearchableOptions, normalizePhoneDigits, normalizeSearchText } from '@/shared/ui/searchableSelectUtils'
-import { formatMoney, addDays } from '@/shared/lib/format'
+import { formatMoney, addDays, toPiastres } from '@/shared/lib/format'
 import { getTenantId } from '@/shared/lib/tenant'
 import { supabase } from '@/shared/lib/supabase'
 import {
@@ -12,6 +12,7 @@ import {
 import {
   useSaveCashInvoice,
   useSaveCreditInvoice,
+  useProductStock,
   type InvoiceLine,
 } from '@/features/inventory/useInventory'
 import type { Product } from '@/features/products/useProducts'
@@ -42,6 +43,7 @@ export default function MarketplaceImportModal({
   products,
   reps,
   defaultRepId,
+  initialPlatform = 'cartona',
   initialType = 'cash',
   onClose,
   onSaved,
@@ -50,15 +52,18 @@ export default function MarketplaceImportModal({
   products: Product[]
   reps: { id: string; name: string }[]
   defaultRepId?: string
+  initialPlatform?: SourceApp
   initialType?: InvoiceType
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [platform, setPlatform] = useState<SourceApp>('cartona')
+  const [platform, setPlatform] = useState<SourceApp>(initialPlatform)
   const [invoiceType, setInvoiceType] = useState<InvoiceType>(initialType)
   const [fileName, setFileName] = useState('')
   const [parseError, setParseError] = useState('')
+  const [parseWarnings, setParseWarnings] = useState<string[]>([])
+  const [multiFileImport, setMultiFileImport] = useState(false)
   const [mapping, setMapping] = useState<ColumnMapping | null>(null)
   const [headers, setHeaders] = useState<string[]>([])
   const [rawRows, setRawRows] = useState<
@@ -67,6 +72,7 @@ export default function MarketplaceImportModal({
   const [orders, setOrders] = useState<OrderResolution[]>([])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [posting, setPosting] = useState(false)
+  const [parsing, setParsing] = useState(false)
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [result, setResult] = useState<{
     saved: number
@@ -94,25 +100,86 @@ export default function MarketplaceImportModal({
 
   const productOptions = useMemo(() => toSearchableOptions(products), [products])
 
-  const handleFile = async (file: File) => {
+  const { data: stockRows = [] } = useProductStock()
+  const stockByProductId = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const row of stockRows) map.set(row.product_id, Number(row.on_hand) || 0)
+    return map
+  }, [stockRows])
+
+  const handleFiles = async (files: File[]) => {
+    const selected = files.filter(Boolean)
+    if (selected.length === 0 || parsing) return
+    setParsing(true)
     setParseError('')
-    setFileName(file.name)
+    setParseWarnings([])
+    setMultiFileImport(false)
+    setFileName(selected.length === 1 ? selected[0].name : `${selected.length} ملفات`)
+
+    const mergedOrders: Array<ParsedOrder & { __sourceFile?: string }> = []
+    const warnings: string[] = []
+    let firstHeaders: string[] = []
+    let firstRows: Record<string, string | number | boolean | null | undefined>[] = []
+    let firstMapping: ColumnMapping | null = null
+    let firstNeedsManualMapping = false
+    let firstFallbackPrefix = 'ROW'
+    let successfulFiles = 0
+
     try {
-      const parsed = await parseMarketplaceFile(file)
+      for (const file of selected) {
+        try {
+          const parsed = await parseMarketplaceFile(file)
+          successfulFiles += 1
+          if (successfulFiles === 1) {
+            firstHeaders = parsed.headers
+            firstRows = parsed.rows
+            firstMapping = parsed.mapping
+            firstNeedsManualMapping = parsed.needsManualMapping
+            firstFallbackPrefix = parsed.fallbackPrefix
+          }
+          mergedOrders.push(...parsed.orders.map((o) => ({ ...o, __sourceFile: file.name })))
+        } catch (e) {
+          warnings.push(`${file.name}: ${(e as Error).message || 'تعذر قراءة الملف'}`)
+        }
+      }
+
       // Wait for the learned-alias cache so exact matches are not missed.
       await aliasPromiseRef.current
-      setHeaders(parsed.headers)
-      setRawRows(parsed.rows)
-      setMapping(parsed.mapping)
-      setFallbackPrefix(parsed.fallbackPrefix)
-      resolveOrders(parsed.orders)
+
+      if (mergedOrders.length === 0) {
+        setOrders([])
+        setHeaders([])
+        setRawRows([])
+        setMapping(null)
+        setParseError(warnings[0] || 'تعذر قراءة الملفات')
+        setParseWarnings(warnings.slice(1))
+        return
+      }
+
+      // Dedupe inside the same merged batch by (platform, externalOrderId).
+      const seen = new Set<string>()
+      const deduped: Array<ParsedOrder & { __sourceFile?: string }> = []
+      for (const order of mergedOrders) {
+        const key = `${platform}:${order.externalOrderId}`
+        if (seen.has(key)) {
+          warnings.push(`${order.__sourceFile || 'ملف'}: تم تجاهل الطلب ${order.externalOrderId} لأنه مكرر داخل نفس الدفعة`)
+          continue
+        }
+        seen.add(key)
+        deduped.push(order)
+      }
+
+      const isMulti = successfulFiles > 1
+      setMultiFileImport(isMulti)
+      setHeaders(isMulti ? [] : firstHeaders)
+      setRawRows(isMulti ? [] : firstRows)
+      setMapping(isMulti ? (firstNeedsManualMapping ? null : firstMapping) : firstMapping)
+      setFallbackPrefix(firstFallbackPrefix)
+      setParseWarnings(warnings)
+      resolveOrders(deduped)
       setStep(2)
-    } catch (e) {
-      setOrders([])
-      setHeaders([])
-      setRawRows([])
-      setMapping(null)
-      setParseError((e as Error).message || 'تعذّر قراءة الملف')
+    } finally {
+      setParsing(false)
     }
   }
 
@@ -144,6 +211,7 @@ export default function MarketplaceImportModal({
         customerId: customerMatch.type === 'existing' ? customerMatch.customer.id : '',
         autoCreateCustomer: customerMatch.type === 'new',
         repId: fallbackRep,
+        discountAmount: 0,
         include: !duplicate && !needsConfirmation,
         duplicate,
         lines,
@@ -221,9 +289,32 @@ export default function MarketplaceImportModal({
   }
 
   // ─── Derived summary ──────────────────────────────────────────────────────────
-  const orderValuesValid = (order: OrderResolution) =>
-    order.lines.length > 0 &&
-    order.lines.every((line) => Number(line.qty) > 0 && Number(line.unitPrice) > 0)
+  const isOutOfStockLine = useCallback((line: LineResolution): boolean => {
+    if (!line.productId) return false
+    const onHand = stockByProductId.get(line.productId)
+    return onHand !== undefined && onHand <= 0
+  }, [stockByProductId])
+
+  const postableLines = useCallback(
+    (order: OrderResolution) => order.lines.filter((l) => l.productId && !isOutOfStockLine(l)),
+    [isOutOfStockLine]
+  )
+
+  const orderSubtotal = useCallback(
+    (order: OrderResolution) =>
+      postableLines(order).reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0),
+    [postableLines]
+  )
+
+  const orderValuesValid = useCallback((order: OrderResolution) => {
+    const lines = postableLines(order)
+    return (
+      lines.length > 0 &&
+      lines.every((line) => Number(line.qty) > 0 && Number(line.unitPrice) > 0) &&
+      toPiastres(order.discountAmount) >= 0 &&
+      toPiastres(order.discountAmount) <= toPiastres(orderSubtotal(order))
+    )
+  }, [postableLines, orderSubtotal])
 
   const summary = useMemo(() => {
     let ready = 0
@@ -232,29 +323,30 @@ export default function MarketplaceImportModal({
     let duplicate = 0
     for (const o of orders) {
       if (o.duplicate) { duplicate += 1; continue }
-      const allMapped = o.lines.length > 0 && o.lines.every((l) => l.productId)
+      const postable = postableLines(o)
+      const allPostableMapped = postable.length > 0 && postable.every((l) => l.productId)
+      const hasUnmappedNonZero = o.lines.some((l) => !l.productId && !isOutOfStockLine(l))
       const customerReady = !!o.customerId || o.autoCreateCustomer
       const valuesValid = orderValuesValid(o)
-      if (!allMapped) needsMapping += 1
+      if (hasUnmappedNonZero || postable.length === 0) needsMapping += 1
       else if (!valuesValid) invalid += 1
-      if (o.include && allMapped && valuesValid && customerReady && o.repId) ready += 1
+      if (o.include && allPostableMapped && !hasUnmappedNonZero && valuesValid && customerReady && o.repId) ready += 1
     }
     return { total: orders.length, ready, needsMapping, invalid, duplicate }
-  }, [orders])
+  }, [orders, isOutOfStockLine, postableLines, orderValuesValid])
 
-  const readyOrders = orders.filter(
-    (o) =>
-      !o.duplicate &&
-      o.include &&
-      o.lines.length > 0 &&
-      o.lines.every((l) => l.productId) &&
-      orderValuesValid(o) &&
-      (o.customerId || o.autoCreateCustomer) &&
-      o.repId
-  )
+  const readyOrders = orders.filter((o) => {
+    if (o.duplicate || !o.include || !o.repId) return false
+    if (!(o.customerId || o.autoCreateCustomer)) return false
+    const postable = postableLines(o)
+    if (postable.length === 0) return false
+    if (o.lines.some((l) => !l.productId && !isOutOfStockLine(l))) return false
+    return orderValuesValid(o)
+  })
+
 
   const orderTotal = (o: OrderResolution) =>
-    o.lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0)
+    Math.max(0, o.lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0) - Math.max(0, Number(o.discountAmount) || 0))
 
   // ─── Step 3 → batch posting (partial failures are reported, not hidden) ──────
   const postBatch = async () => {
@@ -297,7 +389,7 @@ export default function MarketplaceImportModal({
         }
         if (!customerId) throw new Error('العميل غير محدد')
 
-        const lines: InvoiceLine[] = order.lines.map((l) => {
+        const lines: InvoiceLine[] = postableLines(order).map((l) => {
           const product = productById.get(l.productId)
           return {
             product_id: l.productId,
@@ -309,6 +401,7 @@ export default function MarketplaceImportModal({
             conversion_factor: lineConversion(product, l.soldUnitType),
           }
         })
+        if (lines.length === 0) throw new Error('كل أصناف هذا الطلب رصيدها الحالي 0')
 
         const invoiceNo = `${platform.toUpperCase()}-${order.externalOrderId}`
         const baseInvoice: Record<string, unknown> = {
@@ -321,6 +414,7 @@ export default function MarketplaceImportModal({
           status: 'confirmed',
           source_app: platform,
           external_order_id: order.externalOrderId,
+          discount_amount: Math.max(0, Number(order.discountAmount) || 0),
         }
 
         if (invoiceType === 'cash') {
@@ -360,6 +454,7 @@ export default function MarketplaceImportModal({
     return product.unit || ''
   }
 
+
   const lineConversion = (product: Product | undefined, soldUnitType: SoldUnitType): number => {
     if (!product || soldUnitType !== 'package') return 1
     return Number(product.units_per_package) || 1
@@ -384,6 +479,7 @@ export default function MarketplaceImportModal({
     customerId: string
     autoCreateCustomer: boolean
     repId: string
+    discountAmount: number
     include: boolean
     duplicate: boolean
     lines: LineResolution[]
@@ -453,6 +549,13 @@ export default function MarketplaceImportModal({
         <span>3. الاعتماد</span>
       </div>
 
+      {parseWarnings.length > 0 && step !== 1 && (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs font-bold text-amber-800 space-y-1">
+          <p>تم تجاهل بعض الملفات/الطلبات:</p>
+          {parseWarnings.map((w, i) => <p key={i} className="font-semibold" dir="auto">{w}</p>)}
+        </div>
+      )}
+
       {step === 1 && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -496,7 +599,7 @@ export default function MarketplaceImportModal({
 
           <div
             onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files?.[0]; if (f) void handleFile(f) }}
+            onDrop={(e) => { e.preventDefault(); if (parsing) return; const files = Array.from(e.dataTransfer.files ?? []); if (files.length > 0) void handleFiles(files) }}
             className="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50/60 p-8 text-center space-y-3"
           >
             <div className="text-4xl">📄</div>
@@ -506,13 +609,20 @@ export default function MarketplaceImportModal({
               ref={inputRef}
               type="file"
               accept=".xlsx,.xls,.csv"
+            multiple
               className="hidden"
-              onChange={(e) => { const f = e.target.files?.[0]; if (f) void handleFile(f) }}
+              onChange={(e) => { const files = Array.from(e.target.files ?? []); if (files.length > 0) void handleFiles(files); e.currentTarget.value = '' }}
             />
             <button type="button" onClick={() => inputRef.current?.click()} className="app-btn app-btn-primary px-5 text-xs font-bold">اختيار ملف</button>
             {fileName && <p className="text-xs text-slate-500">الملف: {fileName}</p>}
             {parseError && (
               <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-sm text-rose-700 font-medium">{parseError}</div>
+            )}
+            {parseWarnings.length > 0 && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs font-bold text-amber-800 space-y-1">
+                <p>تم تجاهل بعض الملفات:</p>
+                {parseWarnings.map((w, i) => <p key={i} className="font-semibold" dir="auto">{w}</p>)}
+              </div>
             )}
           </div>
         </div>
@@ -546,7 +656,12 @@ export default function MarketplaceImportModal({
             </div>
           )}
 
-          {mapping && (!mapping.productName || !mapping.quantity || !mapping.unitPrice) && (
+          {multiFileImport && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/60 px-3 py-2 text-xs font-bold text-blue-800">
+              تم دمج عدة ملفات في دفعة واحدة. إذا احتجت تعديل الأعمدة يدويًا، استورد الملف المقصود وحده.
+            </div>
+          )}
+          {!multiFileImport && mapping && (!mapping.productName || !mapping.quantity || !mapping.unitPrice) && (
             <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-2">
               <p className="text-xs font-bold text-amber-800">تعذّر التعرّف على بعض الأعمدة تلقائياً — حدّدها يدوياً:</p>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -624,7 +739,7 @@ export default function MarketplaceImportModal({
 
                   {isOpen && (
                     <div className="border-t border-slate-100 px-3 py-3 space-y-3">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-1">العميل</label>
                           {order.autoCreateCustomer ? (
@@ -660,16 +775,33 @@ export default function MarketplaceImportModal({
                             searchPlaceholder="ابحث عن مندوب..."
                           />
                         </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">الخصم (ج.م)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={order.discountAmount}
+                            onChange={(e) => patchOrder(order.key, { discountAmount: Math.max(0, parseFloat(e.target.value) || 0) })}
+                            className="app-input text-xs font-mono"
+                            dir="ltr"
+                            placeholder="0.00"
+                          />
+                        </div>
                       </div>
 
                       <div className="space-y-2">
                         {order.lines.map((line, lineIdx) => {
+                          const outOfStock = isOutOfStockLine(line)
                           return (
-                            <div key={`${order.key}-${lineIdx}`} className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 space-y-2">
+                            <div key={`${order.key}-${lineIdx}`} className={`rounded-lg border p-2.5 space-y-2 ${outOfStock ? 'border-rose-200 bg-rose-50/40 opacity-80' : 'border-slate-200 bg-slate-50/50'}`}>
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-xs text-slate-600 truncate">من الملف: {line.externalName}</span>
-                                {line.matchType === 'exact' && <span className="text-[10px] font-bold text-emerald-600">مطابق تلقائياً</span>}
-                                {line.matchType === 'suggested' && <span className="text-[10px] font-bold text-blue-600">مقترح — أكّد بالاختيار</span>}
+                                <div className="flex items-center gap-2">
+                                  {outOfStock && <span className="text-[10px] font-bold text-rose-600">رصيد المخزون 0 - سيتم تجاهله</span>}
+                                  {!outOfStock && line.matchType === 'exact' && <span className="text-[10px] font-bold text-emerald-600">مطابق تلقائيًا</span>}
+                                  {!outOfStock && line.matchType === 'suggested' && <span className="text-[10px] font-bold text-blue-600">مقترح — أكّد الاختيار</span>}
+                                </div>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
                                 <div className="sm:col-span-5">

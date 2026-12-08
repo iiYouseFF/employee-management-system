@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Modal from '@/shared/ui/Modal'
 import SearchableSelect from '@/shared/ui/SearchableSelect'
 import { toSearchableOptions, normalizePhoneDigits, normalizeSearchText } from '@/shared/ui/searchableSelectUtils'
-import { formatMoney, addDays, getTodayISO } from '@/shared/lib/format'
+import { formatMoney, addDays, getTodayISO, toPiastres } from '@/shared/lib/format'
 import { getTenantId } from '@/shared/lib/tenant'
 import { supabase } from '@/shared/lib/supabase'
 import { useImportedExternalOrderKeys, useUpsertCustomer } from '@/features/sales/useInvoices'
@@ -55,6 +55,7 @@ type OrderResolution = {
   customerId: string
   autoCreateCustomer: boolean
   repId: string
+  discountAmount: number
   include: boolean
   duplicate: boolean
   lines: LineResolution[]
@@ -212,6 +213,7 @@ export default function OrderDocumentImportModal({
   products,
   reps,
   defaultRepId,
+  initialPlatform = 'cartona',
   initialType = 'cash',
   onClose,
   onSaved,
@@ -220,12 +222,13 @@ export default function OrderDocumentImportModal({
   products: Product[]
   reps: { id: string; name: string }[]
   defaultRepId?: string
+  initialPlatform?: SourceApp
   initialType?: InvoiceType
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [platform, setPlatform] = useState<SourceApp>('cartona')
+  const [platform, setPlatform] = useState<SourceApp>(initialPlatform)
   const [invoiceType, setInvoiceType] = useState<InvoiceType>(initialType)
   const [files, setFiles] = useState<PreparedFile[]>([])
   const [parseError, setParseError] = useState('')
@@ -256,7 +259,7 @@ export default function OrderDocumentImportModal({
 
   const productOptions = useMemo(() => toSearchableOptions(products), [products])
 
-  const addFiles = async (incoming: File[]) => {
+  const addFiles = useCallback(async (incoming: File[]) => {
     setParseError('')
     const currentTotal = files.reduce((sum, f) => sum + f.sizeBytes, 0)
     let runningTotal = currentTotal
@@ -281,7 +284,7 @@ export default function OrderDocumentImportModal({
     if (prepared.length > 0) {
       setFiles((prev) => [...prev, ...prepared].slice(0, MAX_FILES))
     }
-  }
+  }, [files])
 
   useEffect(() => {
     let cancelled = false
@@ -314,7 +317,7 @@ export default function OrderDocumentImportModal({
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [])
+  }, [addFiles])
 
   const removeFile = (id: string) => {
     setFiles((prev) => prev.filter((f) => f.id !== id))
@@ -349,8 +352,14 @@ export default function OrderDocumentImportModal({
     setOrders((prev) => prev.map((o) => (o.key === orderKey ? { ...o, ...patch } : o)))
   }
 
+  const orderSubtotal = (o: OrderResolution) =>
+    o.lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0)
+
   const orderValuesValid = (order: OrderResolution) =>
-    order.lines.length > 0 && order.lines.every((line) => Number(line.qty) > 0 && Number(line.unitPrice) > 0)
+    order.lines.length > 0 &&
+    order.lines.every((line) => Number(line.qty) > 0 && Number(line.unitPrice) > 0) &&
+    toPiastres(order.discountAmount) >= 0 &&
+    toPiastres(order.discountAmount) <= toPiastres(orderSubtotal(order))
 
   const resolveOrders = (extracted: ExtractedOrder[]) => {
     const fallbackRep = defaultRepId || reps[0]?.id || ''
@@ -392,6 +401,7 @@ export default function OrderDocumentImportModal({
         customerId: customerMatch.type === 'existing' ? customerMatch.customer.id : '',
         autoCreateCustomer: customerMatch.type === 'new' && !!(customerName || phone),
         repId: fallbackRep,
+        discountAmount: 0,
         include: !duplicate && !needsConfirmation && lines.length > 0,
         duplicate,
         lines,
@@ -471,7 +481,8 @@ export default function OrderDocumentImportModal({
     o.repId
   )
 
-  const orderTotal = (o: OrderResolution) => o.lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0)
+  const orderTotal = (o: OrderResolution) =>
+    Math.max(0, o.lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0) - Math.max(0, Number(o.discountAmount) || 0))
 
   const lineUnitLabel = (product: Product | undefined, soldUnitType: SoldUnitType): string => {
     if (!product) return ''
@@ -547,6 +558,7 @@ export default function OrderDocumentImportModal({
           status: 'confirmed',
           source_app: platform,
           external_order_id: order.externalOrderId,
+          discount_amount: Math.max(0, Number(order.discountAmount) || 0),
         }
 
         if (invoiceType === 'cash') {
@@ -762,7 +774,7 @@ export default function OrderDocumentImportModal({
 
                     {isOpen && (
                       <div className="border-t border-slate-100 px-3 py-3 space-y-3">
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <div>
                             <label className="block text-[11px] font-bold text-slate-600 mb-1">العميل</label>
                             {order.autoCreateCustomer && !order.customerId ? (
@@ -783,6 +795,19 @@ export default function OrderDocumentImportModal({
                           <div>
                             <label className="block text-[11px] font-bold text-slate-600 mb-1">المندوب</label>
                             <SearchableSelect options={toSearchableOptions(reps)} value={order.repId} onChange={(id) => patchOrder(order.key, { repId: id })} placeholder="اختر المندوب" searchPlaceholder="ابحث عن مندوب..." />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">الخصم (ج.م)</label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={order.discountAmount}
+                              onChange={(e) => patchOrder(order.key, { discountAmount: Math.max(0, parseFloat(e.target.value) || 0) })}
+                              className="app-input text-xs font-mono"
+                              dir="ltr"
+                              placeholder="0.00"
+                            />
                           </div>
                         </div>
 
