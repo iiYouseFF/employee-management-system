@@ -154,6 +154,7 @@ export type Database = {
           created_at: string
           customer_id: string | null
           date: string
+          discount_amount: number
           external_order_id: string | null
           id: string
           invoice_no: string
@@ -169,6 +170,7 @@ export type Database = {
           created_at?: string
           customer_id?: string | null
           date?: string
+          discount_amount?: number
           external_order_id?: string | null
           id?: string
           invoice_no?: string
@@ -184,6 +186,7 @@ export type Database = {
           created_at?: string
           customer_id?: string | null
           date?: string
+          discount_amount?: number
           external_order_id?: string | null
           id?: string
           invoice_no?: string
@@ -224,6 +227,7 @@ export type Database = {
           created_at: string
           customer_id: string | null
           date: string
+          discount_amount: number
           due_date: string
           external_order_id: string | null
           id: string
@@ -240,6 +244,7 @@ export type Database = {
           created_at?: string
           customer_id?: string | null
           date?: string
+          discount_amount?: number
           due_date?: string
           external_order_id?: string | null
           id?: string
@@ -256,6 +261,7 @@ export type Database = {
           created_at?: string
           customer_id?: string | null
           date?: string
+          discount_amount?: number
           due_date?: string
           external_order_id?: string | null
           id?: string
@@ -1394,7 +1400,9 @@ export type Database = {
           created_at: string | null
           customer_id: string | null
           date: string | null
+          discount_amount: number | null
           due_date: string | null
+          external_order_id: string | null
           id: string | null
           invoice_no: string | null
           item: string | null
@@ -1403,6 +1411,7 @@ export type Database = {
           paid: number | null
           remaining: number | null
           rep_id: string | null
+          source_app: string | null
           status: string | null
         }
         Relationships: [

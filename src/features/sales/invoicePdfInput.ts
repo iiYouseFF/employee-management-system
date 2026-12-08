@@ -17,6 +17,8 @@ export function buildInvoicePdfInput(
     customer_address: details.customer_address,
     rep_name: details.rep_name,
     amount: details.amount,
+    discount_amount: details.discount_amount,
+    subtotal_amount: details.subtotal_amount,
     down_payment: details.down_payment,
     recorded_payments: details.recorded_payments,
     pooled_payments: details.pooled_payments,

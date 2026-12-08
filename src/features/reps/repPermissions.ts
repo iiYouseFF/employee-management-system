@@ -126,6 +126,7 @@ export function normalizeRepPermissions(value: unknown): RepPermissions {
 
 /** Whether a rep may open a tab. Unmapped tabs are manager-only and never reach here. */
 export function canRepAccessTab(permissions: RepPermissions, tab: string): boolean {
+  if (tab === 'cartona') return permissions.view_cash || permissions.view_credit
   const key = REP_TAB_PERMISSION[tab]
   return key ? permissions[key] : false
 }

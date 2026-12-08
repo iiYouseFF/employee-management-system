@@ -1,5 +1,5 @@
 ﻿import { useState, useMemo, useEffect, lazy, Suspense } from 'react'
-import { formatMoney, formatNumber, getTodayISO } from '@/shared/lib/format'
+import { formatMoney, formatNumber, fromPiastres, getTodayISO, toPiastres } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import Modal from '@/shared/ui/Modal'
 import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
@@ -44,7 +44,7 @@ const formatDate = (value?: string) =>
   value ? new Date(value).toLocaleDateString('ar-EG') : '-'
 
 // ─── Invoice edit modal with line items ───────────────────────────────────────
-function CashInvoiceModal({
+export function CashInvoiceModal({
   invoice,
   reps,
   customers,
@@ -84,6 +84,8 @@ function CashInvoiceModal({
     rep_id: (invoice.rep_id as string) || '',
     item: (invoice.item as string) || '',
     notes: (invoice.notes as string) || '',
+    discount_amount: Number(invoice.discount_amount ?? 0),
+    source_app: (invoice.source_app as string) || '',
     status: (invoice.status as 'draft' | 'confirmed' | 'cancelled') || 'confirmed',
   })
   const liveBalance = Number(balanceById[form.customer_id] || 0)
@@ -110,10 +112,10 @@ function CashInvoiceModal({
     setLinesReady(true)
   }
 
-  const setField = (name: string, value: string) =>
+  const setField = (name: string, value: string | number) =>
     setForm((f) => {
       const next = { ...f, [name]: value }
-      if (name === 'customer_id') {
+      if (name === 'customer_id' && typeof value === 'string') {
         const cust = customers.find((c) => c.id === value)
         if (cust?.representative_id) next.rep_id = cust.representative_id
       }
@@ -170,11 +172,23 @@ function CashInvoiceModal({
       setErr('اختر المندوب')
       return
     }
+    const discountPiastres = Math.max(0, toPiastres(form.discount_amount))
+    const linesTotalPiastres = toPiastres(linesTotal)
+    if (discountPiastres > linesTotalPiastres) {
+      setErr('قيمة الخصم لا يمكن أن تتجاوز إجمالي الأصناف')
+      return
+    }
+    const discountValue = fromPiastres(discountPiastres)
 
     const finalStatus = submitStatus || form.status
 
     try {
-      const payload: Record<string, unknown> = { ...form, status: finalStatus }
+      const payload: Record<string, unknown> = {
+        ...form,
+        discount_amount: discountValue,
+        status: finalStatus,
+      }
+      if (!payload.source_app) delete payload.source_app
       if (isEdit) payload.id = invoice.id
       const savedId = await save.mutateAsync({ invoice: payload, lines: validLines })
       onSaved(
@@ -193,7 +207,11 @@ function CashInvoiceModal({
   }
 
   const meaningfulLines = lines.filter(isMeaningfulInvoiceLine)
-  const grandTotal = meaningfulLines.reduce((s, l) => s + (l.line_total || 0), 0)
+  const linesTotalPiastres = meaningfulLines.reduce((s, l) => s + toPiastres(l.line_total || 0), 0)
+  const discountPiastres = Math.max(0, toPiastres(form.discount_amount))
+  const linesTotal = fromPiastres(linesTotalPiastres)
+  const discountAmount = fromPiastres(discountPiastres)
+  const grandTotal = fromPiastres(Math.max(0, linesTotalPiastres - discountPiastres))
   const itemCount = meaningfulLines.length
   const totalQty = meaningfulLines.reduce((s, l) => s + (Number(l.qty) || 0), 0)
   const customerOptions = toSearchableOptions(customers).map((option) => ({
@@ -224,6 +242,12 @@ function CashInvoiceModal({
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-semibold text-slate-600">
             <span>عدد الأصناف: <span className="num text-slate-900">{itemCount}</span></span>
             <span>إجمالي الكمية: <span className="num text-slate-900">{formatNumber(totalQty)}</span></span>
+            {discountAmount > 0 && (
+              <>
+                <span>قبل الخصم: <span className="num text-slate-900">{formatMoney(linesTotal)}</span></span>
+                <span>الخصم: <span className="num text-amber-700 font-bold">{formatMoney(discountAmount)}</span></span>
+              </>
+            )}
             <span className="flex items-center gap-1.5">الإجمالي الكلي:
               <span className="num font-extrabold text-[18px] text-primary-700">{formatMoney(grandTotal)}</span>
             </span>
@@ -280,10 +304,23 @@ function CashInvoiceModal({
               searchPlaceholder="ابحث عن مندوب..."
             />
           </div>
-          <div className="sm:col-span-2 lg:col-span-4">
+          <div className="sm:col-span-2 lg:col-span-3">
             <label className="block text-xs font-bold text-slate-700 mb-1">ملاحظات</label>
             <input type="text" value={form.notes} onChange={(e) => setField('notes', e.target.value)}
               className="app-input text-xs" placeholder="ملاحظات إضافية..." />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">الخصم (ج.م)</label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={form.discount_amount}
+              onChange={(e) => setField('discount_amount', parseFloat(e.target.value) || 0)}
+              className="app-input text-xs font-mono"
+              dir="ltr"
+              placeholder="0.00"
+            />
           </div>
           </div>
           {form.customer_id && (
@@ -346,15 +383,30 @@ function CashInvoiceModal({
 }
 
 // ─── Main CashTab ─────────────────────────────────────────────────────────────
-export default function CashTab({ repFilter, reps, showToast, isReadOnly = false, createSignal, onSignalHandled }: {
+export default function CashTab({
+  repFilter,
+  reps,
+  showToast,
+  isReadOnly = false,
+  createSignal,
+  onSignalHandled,
+  sourceFilter,
+  embedded = false,
+}: {
   repFilter: string
   reps: { id: string; name: string }[]
   showToast: (msg: string) => void
   isReadOnly?: boolean
   createSignal?: number
   onSignalHandled?: () => void
+  sourceFilter?: 'cartona'
+  embedded?: boolean
 }) {
-  const { data: invoices = [], isLoading: invoicesLoading, error: invoicesError } = useCashInvoices(repFilter)
+  const { data: rawInvoices = [], isLoading: invoicesLoading, error: invoicesError } = useCashInvoices(repFilter)
+  const invoices = useMemo(() => {
+    const list = rawInvoices as Record<string, unknown>[]
+    return sourceFilter ? list.filter((inv) => inv.source_app === sourceFilter) : list
+  }, [rawInvoices, sourceFilter])
   const { data: customers = [] } = useCustomers()
   const { data: products = [] } = useProducts()
   const { data: stockRows = [] } = useProductStock()
@@ -376,13 +428,16 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
 
   const openNew = () => {
     const defaultRep = repFilter !== 'all' ? repFilter : reps[0]?.id || ''
+    const isCartona = sourceFilter === 'cartona'
     setEditing({
       date: getTodayISO(),
-      invoice_no: `CASH-${Date.now().toString().slice(-6)}`,
+      invoice_no: `${isCartona ? 'CARTONA' : 'CASH'}-${Date.now().toString().slice(-6)}`,
       customer_id: '',
       rep_id: defaultRep,
       item: '',
-      notes: '',
+      notes: isCartona ? 'فواتير كرتونة' : '',
+      discount_amount: 0,
+      ...(isCartona ? { source_app: 'cartona' } : {}),
     })
   }
 
@@ -505,40 +560,53 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
     selection.clear()
   }
 
+  const actionButtons = (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
+        <span>إجمالي المبيعات:</span>
+        <span className="num font-extrabold text-sm">{formatMoney(filteredTotal)}</span>
+      </div>
+      {!isReadOnly && (
+        <>
+          <button type="button" onClick={openNew} className="app-btn app-btn-primary">
+            {sourceFilter === 'cartona' ? '+ فاتورة كرتونة نقدية' : '+ فاتورة نقدية جديدة'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setImportModalOpen(true)}
+            className="app-btn app-btn-ghost px-4 text-xs font-bold"
+          >
+            📥 استيراد الملفات
+          </button>
+          <button
+            type="button"
+            onClick={() => setDocumentImportOpen(true)}
+            className="app-btn app-btn-ghost px-4 text-xs font-bold"
+          >
+            📷 استيراد بالصورة / PDF
+          </button>
+        </>
+      )}
+    </div>
+  )
+
   return (
     <div className="app-page space-y-5">
-      <PageHeader
-        title="سجل فواتير البيع النقدي"
-        subtitle="عرض وإدارة فواتير البيع النقدي وأصنافها ومخزونها."
-        count={`${filteredInvoices.length} فاتورة`}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800">
-              <span>إجمالي المبيعات:</span>
-              <span className="num font-extrabold text-sm">{formatMoney(filteredTotal)}</span>
-            </div>
-            {!isReadOnly && (
-              <>
-                <button type="button" onClick={openNew} className="app-btn app-btn-primary">+ فاتورة نقدية جديدة</button>
-                <button
-                  type="button"
-                  onClick={() => setImportModalOpen(true)}
-                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
-                >
-                  📥 استيراد الملفات
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDocumentImportOpen(true)}
-                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
-                >
-                  📷 استيراد بالصورة / PDF
-                </button>
-              </>
-            )}
-          </div>
-        }
-      />
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold text-slate-500">
+            عدد الفواتير: <span className="num text-slate-900">{filteredInvoices.length}</span>
+          </span>
+          {actionButtons}
+        </div>
+      ) : (
+        <PageHeader
+          title={sourceFilter === 'cartona' ? 'فواتير كرتونة — النقدي' : 'سجل فواتير البيع النقدي'}
+          subtitle="عرض وإدارة فواتير البيع النقدي وأصنافها ومخزونها."
+          count={`${filteredInvoices.length} فاتورة`}
+          actions={actionButtons}
+        />
+      )}
 
       <FilterToolbar
         search={searchTerm}
@@ -658,7 +726,12 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
                   {(invoice.item as string) || (invoice.notes as string) || '-'}
                 </td>
                 <td className="text-center font-extrabold text-slate-950 font-num text-sm whitespace-nowrap" dir="ltr">
-                  {formatMoney(invoice.amount as number || 0, { withCurrency: false })}
+                  <div>{formatMoney(invoice.amount as number || 0, { withCurrency: false })}</div>
+                  {Number(invoice.discount_amount || 0) > 0 && (
+                    <span className="inline-block mt-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold" dir="rtl">
+                      خصم {formatMoney(Number(invoice.discount_amount), { withCurrency: false })}
+                    </span>
+                  )}
                 </td>
                 <td>
                   <div className="flex flex-nowrap justify-center gap-1">
@@ -754,6 +827,11 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
                   {formatMoney(invoice.amount as number || 0)}
                 </span>
                 <span className="text-[10px] font-bold text-slate-500">نقدي</span>
+                {Number(invoice.discount_amount || 0) > 0 && (
+                  <span className="block text-[10px] font-bold text-amber-700">
+                    خصم {formatMoney(Number(invoice.discount_amount))}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -855,6 +933,7 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
             products={products}
             reps={reps}
             defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialPlatform={sourceFilter ?? 'cartona'}
             initialType="cash"
             onClose={() => setImportModalOpen(false)}
             onSaved={(msg) => showToast(msg)}
@@ -868,6 +947,7 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
             products={products}
             reps={reps}
             defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialPlatform={sourceFilter ?? 'cartona'}
             initialType="cash"
             onClose={() => setDocumentImportOpen(false)}
             onSaved={(msg) => showToast(msg)}

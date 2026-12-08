@@ -1,5 +1,5 @@
 ﻿import { useState, useMemo, useEffect, lazy, Suspense } from 'react'
-import { addDays, formatMoney, formatNumber, getTodayISO } from '@/shared/lib/format'
+import { addDays, formatMoney, formatNumber, fromPiastres, getTodayISO, toPiastres } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import Modal from '@/shared/ui/Modal'
 import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
@@ -43,7 +43,7 @@ const formatDate = (value?: string) =>
   value ? new Date(value).toLocaleDateString('ar-EG') : '-'
 
 // ─── Credit Invoice edit modal with line items ──────────────────────────────
-function CreditInvoiceModal({
+export function CreditInvoiceModal({
   invoice,
   reps,
   customers,
@@ -90,6 +90,8 @@ function CreditInvoiceModal({
     item: (invoice.item as string) || '',
     due_date: (invoice.due_date as string) || '',
     paid: (invoice.paid as number) ?? 0,
+    discount_amount: Number(invoice.discount_amount ?? 0),
+    source_app: (invoice.source_app as string) || '',
     status: (invoice.status as 'draft' | 'confirmed' | 'cancelled') || 'confirmed',
   })
   const [lines, setLines] = useState<LineItem[]>([createEmptyInvoiceLine()])
@@ -178,11 +180,23 @@ function CreditInvoiceModal({
       setErr('اختر المندوب')
       return
     }
+    const discountPiastres = Math.max(0, toPiastres(form.discount_amount))
+    const linesTotalPiastres = toPiastres(linesTotal)
+    if (discountPiastres > linesTotalPiastres) {
+      setErr('قيمة الخصم لا يمكن أن تتجاوز إجمالي الأصناف')
+      return
+    }
+    const discountValue = fromPiastres(discountPiastres)
 
     const finalStatus = submitStatus || form.status
 
     try {
-      const payload: Record<string, unknown> = { ...form, status: finalStatus }
+      const payload: Record<string, unknown> = {
+        ...form,
+        discount_amount: discountValue,
+        status: finalStatus,
+      }
+      if (!payload.source_app) delete payload.source_app
       if (!String(payload.due_date || '').trim()) {
         payload.due_date = null
       }
@@ -214,7 +228,11 @@ function CreditInvoiceModal({
   }
 
   const meaningfulLines = lines.filter(isMeaningfulInvoiceLine)
-  const grandTotal = meaningfulLines.reduce((s, l) => s + (l.line_total || 0), 0)
+  const linesTotalPiastres = meaningfulLines.reduce((s, l) => s + toPiastres(l.line_total || 0), 0)
+  const discountPiastres = Math.max(0, toPiastres(form.discount_amount))
+  const linesTotal = fromPiastres(linesTotalPiastres)
+  const discountAmount = fromPiastres(discountPiastres)
+  const grandTotal = fromPiastres(Math.max(0, linesTotalPiastres - discountPiastres))
   const itemCount = meaningfulLines.length
   const totalQty = meaningfulLines.reduce((s, l) => s + (Number(l.qty) || 0), 0)
   const liveRow = liveById[form.customer_id]
@@ -252,6 +270,12 @@ function CreditInvoiceModal({
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-semibold text-slate-600">
             <span>عدد الأصناف: <span className="num text-slate-900">{itemCount}</span></span>
             <span>إجمالي الكمية: <span className="num text-slate-900">{formatNumber(totalQty)}</span></span>
+            {discountAmount > 0 && (
+              <>
+                <span>قبل الخصم: <span className="num text-slate-900">{formatMoney(linesTotal)}</span></span>
+                <span>الخصم: <span className="num text-amber-700 font-bold">{formatMoney(discountAmount)}</span></span>
+              </>
+            )}
             <span>المتبقي بعد الدفعة: <span className="num font-bold text-rose-700">{formatMoney(Math.max(0, grandTotal - Number(form.paid)))}</span></span>
             <span className="flex items-center gap-1.5">الإجمالي الكلي:
               <span className="num font-extrabold text-[18px] text-primary-700">{formatMoney(grandTotal)}</span>
@@ -318,6 +342,19 @@ function CreditInvoiceModal({
             <label className="block text-xs font-bold text-slate-700 mb-1">المبلغ المدفوع مقدماً (ج.م)</label>
             <input type="number" min={0} step="0.01" value={form.paid} onChange={(e) => setField('paid', parseFloat(e.target.value) || 0)}
               className="app-input text-xs font-mono" dir="ltr" />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">الخصم (ج.م)</label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={form.discount_amount}
+              onChange={(e) => setField('discount_amount', parseFloat(e.target.value) || 0)}
+              className="app-input text-xs font-mono"
+              dir="ltr"
+              placeholder="0.00"
+            />
           </div>
           <div className="sm:col-span-2 lg:col-span-4">
             <label className="block text-xs font-bold text-slate-700 mb-1">ملاحظات / بيان إضافي</label>
@@ -387,15 +424,30 @@ function CreditInvoiceModal({
 }
 
 // ─── Main CreditTab ──────────────────────────────────────────────────────────
-export default function CreditTab({ repFilter, reps, showToast, isReadOnly = false, createSignal, onSignalHandled }: {
+export default function CreditTab({
+  repFilter,
+  reps,
+  showToast,
+  isReadOnly = false,
+  createSignal,
+  onSignalHandled,
+  sourceFilter,
+  embedded = false,
+}: {
   repFilter: string
   reps: { id: string; name: string }[]
   showToast: (msg: string) => void
   isReadOnly?: boolean
   createSignal?: number
   onSignalHandled?: () => void
+  sourceFilter?: 'cartona'
+  embedded?: boolean
 }) {
-  const { data: invoices = [], isLoading: invoicesLoading, error: invoicesError } = useCreditInvoices(repFilter)
+  const { data: rawInvoices = [], isLoading: invoicesLoading, error: invoicesError } = useCreditInvoices(repFilter)
+  const invoices = useMemo(() => {
+    const list = rawInvoices as any[]
+    return sourceFilter ? list.filter((inv) => inv.source_app === sourceFilter) : list
+  }, [rawInvoices, sourceFilter])
   const { data: allInvoices = [] } = useCreditInvoices()
   const { data: customers = [] } = useCustomers()
   const { data: products = [] } = useProducts()
@@ -413,24 +465,27 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
   const [printPrompt, setPrintPrompt] = useState<{ id: string; invoiceNo?: string } | null>(null)
   useEffect(() => { if (createSignal) { openNew(); onSignalHandled?.() } }, [createSignal]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const nextInvoiceNo = () => {
+  const nextInvoiceNo = (prefix = 'A-') => {
     const used = new Set(allInvoices.map((inv: any) => inv.invoice_no))
     let n = 2000 + allInvoices.length + 1
-    while (used.has(`A-${n}`)) n++
-    return `A-${n}`
+    while (used.has(`${prefix}${n}`)) n++
+    return `${prefix}${n}`
   }
 
   const openNew = () => {
     const defaultRep = repFilter !== 'all' ? repFilter : reps[0]?.id || ''
     const today = getTodayISO()
+    const isCartona = sourceFilter === 'cartona'
     setEditing({
       date: today,
-      invoice_no: nextInvoiceNo(),
+      invoice_no: nextInvoiceNo(isCartona ? 'CARTONA-A-' : 'A-'),
       customer_id: '',
       rep_id: defaultRep,
       item: '',
       due_date: addDays(today, 15),
       paid: 0,
+      discount_amount: 0,
+      ...(isCartona ? { source_app: 'cartona' } : {}),
     })
   }
 
@@ -584,44 +639,57 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
     selection.clear()
   }
 
+  const actionButtons = (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">
+        <span>إجمالي الآجل:</span>
+        <span className="num font-extrabold text-sm">{formatMoney(filteredTotals.amount)}</span>
+      </div>
+      <div className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
+        <span>المتبقي:</span>
+        <span className="num font-extrabold text-sm">{formatMoney(filteredTotals.remaining)}</span>
+      </div>
+      {!isReadOnly && (
+        <>
+          <button type="button" onClick={openNew} className="app-btn app-btn-primary">
+            {sourceFilter === 'cartona' ? '+ فاتورة كرتونة آجلة' : '+ فاتورة آجلة جديدة'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setImportModalOpen(true)}
+            className="app-btn app-btn-ghost px-4 text-xs font-bold"
+          >
+            📥 استيراد الملفات
+          </button>
+          <button
+            type="button"
+            onClick={() => setDocumentImportOpen(true)}
+            className="app-btn app-btn-ghost px-4 text-xs font-bold"
+          >
+            📷 استيراد بالصورة / PDF
+          </button>
+        </>
+      )}
+    </div>
+  )
+
   return (
     <div className="app-page space-y-5">
-      <PageHeader
-        title="سجل فواتير البيع الآجل (الذمم المدينة)"
-        subtitle="تابع الفواتير والذمم المدينة والمدفوعات والمتبقي لكل عميل."
-        count={`${filteredInvoices.length} فاتورة`}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">
-              <span>إجمالي الآجل:</span>
-              <span className="num font-extrabold text-sm">{formatMoney(filteredTotals.amount)}</span>
-            </div>
-            <div className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800">
-              <span>المتبقي:</span>
-              <span className="num font-extrabold text-sm">{formatMoney(filteredTotals.remaining)}</span>
-            </div>
-            {!isReadOnly && (
-              <>
-                <button type="button" onClick={openNew} className="app-btn app-btn-primary">+ فاتورة آجلة جديدة</button>
-                <button
-                  type="button"
-                  onClick={() => setImportModalOpen(true)}
-                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
-                >
-                  📥 استيراد الملفات
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDocumentImportOpen(true)}
-                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
-                >
-                  📷 استيراد بالصورة / PDF
-                </button>
-              </>
-            )}
-          </div>
-        }
-      />
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-bold text-slate-500">
+            عدد الفواتير: <span className="num text-slate-900">{filteredInvoices.length}</span>
+          </span>
+          {actionButtons}
+        </div>
+      ) : (
+        <PageHeader
+          title={sourceFilter === 'cartona' ? 'فواتير كرتونة — الآجل' : 'سجل فواتير البيع الآجل (الذمم المدينة)'}
+          subtitle="تابع الفواتير والذمم المدينة والمدفوعات والمتبقي لكل عميل."
+          count={`${filteredInvoices.length} فاتورة`}
+          actions={actionButtons}
+        />
+      )}
 
       <FilterToolbar
         search={searchTerm}
@@ -731,7 +799,12 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
                   {invoice.item || '-'}
                 </td>
                 <td className="text-center font-extrabold text-slate-950 font-num text-sm whitespace-nowrap" dir="ltr">
-                  {formatMoney(invoice.amount || 0, { withCurrency: false })}
+                  <div>{formatMoney(invoice.amount || 0, { withCurrency: false })}</div>
+                  {Number(invoice.discount_amount || 0) > 0 && (
+                    <span className="inline-block mt-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold" dir="rtl">
+                      خصم {formatMoney(Number(invoice.discount_amount), { withCurrency: false })}
+                    </span>
+                  )}
                 </td>
                 <td className="text-center text-xs text-slate-600 font-num font-semibold whitespace-nowrap" dir="ltr">
                   {formatDate(invoice.due_date)}
@@ -844,6 +917,11 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
                   {formatMoney(invoice.amount || 0)}
                 </span>
                 <span className="text-[10px] font-bold text-slate-500">آجل</span>
+                {Number(invoice.discount_amount || 0) > 0 && (
+                  <span className="block text-[10px] font-bold text-amber-700">
+                    خصم {formatMoney(Number(invoice.discount_amount))}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -954,6 +1032,7 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
             products={products}
             reps={reps}
             defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialPlatform={sourceFilter ?? 'cartona'}
             initialType="credit"
             onClose={() => setImportModalOpen(false)}
             onSaved={(msg) => showToast(msg)}
@@ -968,6 +1047,7 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
             products={products}
             reps={reps}
             defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialPlatform={sourceFilter ?? 'cartona'}
             initialType="credit"
             onClose={() => setDocumentImportOpen(false)}
             onSaved={(msg) => showToast(msg)}

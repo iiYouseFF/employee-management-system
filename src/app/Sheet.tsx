@@ -5,6 +5,7 @@ import { useSettings } from '@/features/settings/useSettings'
 import { useReps, useDeleteRep, useAddRep, useUpdateRep } from '@/features/reps/useReps'
 import CashTab from '@/features/sales/CashTab'
 import CreditTab from '@/features/sales/CreditTab'
+import CartonaTab from '@/features/sales/CartonaTab'
 import OverdueInvoicesTab from '@/features/sales/OverdueInvoicesTab'
 import { useUnpaidCreditInvoices } from '@/features/sales/useInvoices'
 import PaymentsTab from '@/features/payments/PaymentsTab'
@@ -42,7 +43,7 @@ import { supabase } from '@/shared/lib/supabase'
 import type { RepFormValues } from '@/features/reps/reps.types'
 import { canRepAccessTab, DEFAULT_REP_PERMISSIONS } from '@/features/reps/repPermissions'
 
-const REP_TABS = ['customers', 'cash', 'credit', 'overdue_invoices', 'payments', 'statement', 'returns', 'products']
+const REP_TABS = ['customers', 'cash', 'credit', 'cartona', 'overdue_invoices', 'payments', 'statement', 'returns', 'products']
 const REP_OPTIONAL_TABS = ['inventory', 'monthly']
 const MANAGER_TABS = [
   ...REP_TABS,
@@ -168,7 +169,7 @@ export default function Sheet() {
   }
 
   const defaultTabNames: Record<string, string> = {
-    cash: 'فاتورة نقدي', credit: 'فاتورة آجل', overdue_invoices: 'الفواتير المتأخرة وغير المسددة', payments: 'المدفوعات', statement: 'كشف حساب العميل',
+    cash: 'فاتورة نقدي', credit: 'فاتورة آجل', cartona: 'فواتير كرتونة', overdue_invoices: 'الفواتير المتأخرة وغير المسددة', payments: 'المدفوعات', statement: 'كشف حساب العميل',
     monthly: 'التقرير الشهري', customers: 'العملاء', returns: 'مرتجعات المبيعات', reps: 'إدارة المناديب',
     suppliers: 'دليل الموردين', supplier_purchases: 'مشتريات الموردين', supplier_returns: 'مرتجعات المشتريات', supplier_payments: 'مدفوعات الموردين', supplier_statement: 'كشف حساب مورد',
     expenses: 'المصاريف', inventory: 'المخزون', products: 'كتالوج الأسعار والمنتجات',
@@ -200,6 +201,7 @@ export default function Sheet() {
         { id: 'customers', label: getTabLabel('customers') },
         { id: 'cash', label: getTabLabel('cash') },
         { id: 'credit', label: getTabLabel('credit') },
+        { id: 'cartona', label: getTabLabel('cartona') },
         { id: 'overdue_invoices', label: getTabLabel('overdue_invoices'), badge: overdueCount > 0 ? overdueCount : undefined },
         { id: 'payments', label: getTabLabel('payments') },
         { id: 'statement', label: getTabLabel('statement') },
@@ -236,6 +238,7 @@ export default function Sheet() {
         { id: 'customers', label: getTabLabel('customers') },
         { id: 'cash', label: getTabLabel('cash') },
         { id: 'credit', label: getTabLabel('credit') },
+        { id: 'cartona', label: getTabLabel('cartona') },
         { id: 'overdue_invoices', label: getTabLabel('overdue_invoices'), badge: overdueCount > 0 ? overdueCount : undefined },
         { id: 'payments', label: getTabLabel('payments') },
         { id: 'statement', label: getTabLabel('statement') },
@@ -428,6 +431,17 @@ export default function Sheet() {
         <div className="app-card p-3 sm:p-6 lg:p-7 min-h-[500px]">
           {activeTab === 'cash' && <CashTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} isReadOnly={!canCreateCashInvoice} createSignal={pending === 'cash' ? nonce : undefined} onSignalHandled={consume} />}
           {activeTab === 'credit' && <CreditTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} isReadOnly={!canCreateCreditInvoice} createSignal={pending === 'credit' ? nonce : undefined} onSignalHandled={consume} />}
+          {activeTab === 'cartona' && (
+            <CartonaTab
+              repFilter={effectiveRepFilter}
+              reps={reps}
+              showToast={showToast}
+              canViewCash={isManager || repPermissions.view_cash}
+              canViewCredit={isManager || repPermissions.view_credit}
+              canCreateCash={canCreateCashInvoice}
+              canCreateCredit={canCreateCreditInvoice}
+            />
+          )}
           {activeTab === 'overdue_invoices' && <OverdueInvoicesTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} />}
           {activeTab === 'payments' && <PaymentsTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} isReadOnly={!canRecordPayment} createSignal={pending === 'payments' ? nonce : undefined} onSignalHandled={consume} />}
           {activeTab === 'returns' && <ReturnsTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} isReadOnly={!canCreateReturn} />}

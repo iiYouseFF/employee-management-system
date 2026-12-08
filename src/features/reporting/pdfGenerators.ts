@@ -985,6 +985,8 @@ export interface InvoicePdfInput {
   customer_address?: string | null
   rep_name?: string | null
   amount: number
+  discount_amount?: number
+  subtotal_amount?: number
   down_payment?: number
   recorded_payments?: number
   pooled_payments?: number
@@ -1009,6 +1011,8 @@ export function buildInvoicePdfHtml({
   customer_address,
   rep_name,
   amount,
+  discount_amount = 0,
+  subtotal_amount,
   down_payment = 0,
   recorded_payments = 0,
   pooled_payments = 0,
@@ -1137,8 +1141,17 @@ export function buildInvoicePdfHtml({
           </thead>
           <tbody>${rowsHtml}</tbody>
           <tfoot>
+            ${discount_amount > 0 ? `
+            <tr>
+              <td colspan="5">الإجمالي قبل الخصم</td>
+              <td class="num">${esc(fmtMoney(subtotal_amount ?? (amount + discount_amount)))}</td>
+            </tr>
+            <tr>
+              <td colspan="5">الخصم</td>
+              <td class="num">- ${esc(fmtMoney(discount_amount))}</td>
+            </tr>` : ''}
             <tr class="row-total">
-              <td colspan="5">الإجمالي الكلي</td>
+              <td colspan="5">${discount_amount > 0 ? 'الإجمالي الكلي (الصافي)' : 'الإجمالي الكلي'}</td>
               <td class="num">${esc(fmtMoney(amount))}</td>
             </tr>
           </tfoot>

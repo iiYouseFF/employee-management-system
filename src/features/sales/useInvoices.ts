@@ -126,9 +126,10 @@ export function useDeleteCustomer() {
   })
 }
 
-export function useCashInvoices(repFilter?: string) {
+export function useCashInvoices(repFilter?: string, options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ['cash_invoices', repFilter],
+    enabled: options?.enabled ?? true,
     queryFn: async () => {
       let query = supabase
         .from('cash_invoices')
@@ -146,9 +147,10 @@ export function useCashInvoices(repFilter?: string) {
   })
 }
 
-export function useCreditInvoices(repFilter?: string) {
+export function useCreditInvoices(repFilter?: string, options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: ['credit_invoices', repFilter],
+    enabled: options?.enabled ?? true,
     queryFn: async () => {
       let query = supabase
         .from('v_credit_invoices')
@@ -168,12 +170,9 @@ export function useCreditInvoices(repFilter?: string) {
 
 /**
  * Keys (`sourceApp:externalOrderId`) of invoices already imported from a
- * marketplace. Reads the base tables directly because `v_credit_invoices`
- * predates the `source_app` / `external_order_id` columns and does not expose
- * them. Used by the marketplace importer to flag duplicate uploads before the
- * database's partial unique indexes reject them.
- *
- * PostgREST caps a single response at 1000 rows, so both tables are paged.
+ * marketplace. Reads both base tables directly (paged past PostgREST's
+ * 1000-row cap) so duplicate uploads are flagged before the database's
+ * partial unique indexes reject them.
  */
 export function useImportedExternalOrderKeys() {
   return useQuery({
@@ -403,6 +402,8 @@ export interface InvoiceDetails {
   customer_address: string | null
   rep_name: string
   amount: number
+  discount_amount: number
+  subtotal_amount: number
   down_payment: number
   /** Canonical linked payments, including FIFO-allocated unlinked customer payments. */
   recorded_payments: number
@@ -436,8 +437,8 @@ export async function fetchInvoiceDetails(
   invoiceType: InvoiceType
 ): Promise<InvoiceDetails | null> {
   const headerSelect = invoiceType === 'cash'
-    ? 'id,date,invoice_no,amount,status,notes,item,customer_id,rep_id,customers(name,phone,address),reps(name)'
-    : 'id,date,invoice_no,amount,status,item,due_date,paid,customer_id,rep_id,customers(name,phone,address),reps(name)'
+    ? 'id,date,invoice_no,amount,discount_amount,status,notes,item,customer_id,rep_id,customers(name,phone,address),reps(name)'
+    : 'id,date,invoice_no,amount,discount_amount,status,item,due_date,paid,customer_id,rep_id,customers(name,phone,address),reps(name)'
 
   const { data: headerRow, error: headerError } = await supabase
     .from(invoiceType === 'cash' ? 'cash_invoices' : 'credit_invoices')
@@ -493,6 +494,7 @@ export async function fetchInvoiceDetails(
   let recordedPayments = 0
   let pooledPayments = 0
   let invoiceAmount = asNumber(header.amount)
+  let discountAmount = asNumber(header.discount_amount)
   let totalPaid = invoiceAmount
   let remaining = 0
 
@@ -501,7 +503,7 @@ export async function fetchInvoiceDetails(
     // FIFO allocation of unlinked customer payments to direct links.
     const { data: summaryRow, error: summaryError } = await supabase
       .from('v_credit_invoices')
-      .select('amount,paid,linked_payments,remaining')
+      .select('amount,paid,linked_payments,remaining,discount_amount')
       .eq('id', invoiceId)
       .maybeSingle()
     if (summaryError) throw summaryError
@@ -510,6 +512,7 @@ export async function fetchInvoiceDetails(
     downPayment = asNumber(summary?.paid ?? header.paid)
     recordedPayments = asNumber(summary?.linked_payments)
     invoiceAmount = asNumber(summary?.amount ?? header.amount)
+    discountAmount = asNumber(summary?.discount_amount ?? header.discount_amount)
 
     const { data: paymentRows, error: paymentsError } = await supabase
       .from('payments')
@@ -542,6 +545,8 @@ export async function fetchInvoiceDetails(
   }
 
   const amount = invoiceAmount
+  const linesSum = lines.reduce((sum, line) => sum + line.line_total, 0)
+  const subtotalAmount = lines.length > 0 ? linesSum : amount + discountAmount
 
   return {
     id: String(header.id || invoiceId),
@@ -554,6 +559,8 @@ export async function fetchInvoiceDetails(
     customer_address: customer.address ? String(customer.address) : null,
     rep_name: rep.name ? String(rep.name) : '-',
     amount,
+    discount_amount: discountAmount,
+    subtotal_amount: subtotalAmount,
     down_payment: downPayment,
     recorded_payments: recordedPayments,
     pooled_payments: pooledPayments,

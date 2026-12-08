@@ -151,8 +151,15 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
       )
     }
 
+    if (data.discount_amount > 0) {
+      rows.push(
+        [...summaryPrefix, 'الإجمالي قبل الخصم', csvMoney(data.subtotal_amount)],
+        [...summaryPrefix, 'الخصم', csvMoney(data.discount_amount)]
+      )
+    }
+
     rows.push(
-      [...summaryPrefix, 'إجمالي الفاتورة', csvMoney(data.amount)],
+      [...summaryPrefix, data.discount_amount > 0 ? 'صافي الفاتورة' : 'إجمالي الفاتورة', csvMoney(data.amount)],
       [...summaryPrefix, 'المدفوع', csvMoney(data.total_paid)],
       [...summaryPrefix, 'المتبقي', csvMoney(data.remaining)]
     )
@@ -347,8 +354,26 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
                   )}
                 </tbody>
                 <tfoot className="bg-[#e0eefb]">
+                  {details.discount_amount > 0 && (
+                    <>
+                      <tr className="bg-slate-50 font-bold text-slate-700">
+                        <td colSpan={5} className="text-end">الإجمالي قبل الخصم</td>
+                        <td className="text-end font-mono font-bold tabular-nums" dir="ltr">
+                          {money(details.subtotal_amount)} ج.م
+                        </td>
+                      </tr>
+                      <tr className="bg-amber-50/70 font-bold text-amber-800">
+                        <td colSpan={5} className="text-end">الخصم</td>
+                        <td className="text-end font-mono font-bold tabular-nums" dir="ltr">
+                          - {money(details.discount_amount)} ج.م
+                        </td>
+                      </tr>
+                    </>
+                  )}
                   <tr className="font-extrabold text-[#103352]">
-                    <td colSpan={5} className="text-end">الإجمالي الكلي</td>
+                    <td colSpan={5} className="text-end">
+                      {details.discount_amount > 0 ? 'الإجمالي الكلي (الصافي)' : 'الإجمالي الكلي'}
+                    </td>
                     <td className="text-end font-mono text-base font-extrabold tabular-nums" dir="ltr">
                       {money(details.amount)} ج.م
                     </td>
