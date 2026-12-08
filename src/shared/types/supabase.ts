@@ -154,12 +154,14 @@ export type Database = {
           created_at: string
           customer_id: string | null
           date: string
+          external_order_id: string | null
           id: string
           invoice_no: string
           item: string
           notes: string | null
           owner_id: string
           rep_id: string | null
+          source_app: string | null
           status: string
         }
         Insert: {
@@ -167,12 +169,14 @@ export type Database = {
           created_at?: string
           customer_id?: string | null
           date?: string
+          external_order_id?: string | null
           id?: string
           invoice_no?: string
           item?: string
           notes?: string | null
           owner_id?: string
           rep_id?: string | null
+          source_app?: string | null
           status?: string
         }
         Update: {
@@ -180,12 +184,14 @@ export type Database = {
           created_at?: string
           customer_id?: string | null
           date?: string
+          external_order_id?: string | null
           id?: string
           invoice_no?: string
           item?: string
           notes?: string | null
           owner_id?: string
           rep_id?: string | null
+          source_app?: string | null
           status?: string
         }
         Relationships: [
@@ -219,12 +225,14 @@ export type Database = {
           customer_id: string | null
           date: string
           due_date: string
+          external_order_id: string | null
           id: string
           invoice_no: string
           item: string
           owner_id: string
           paid: number
           rep_id: string | null
+          source_app: string | null
           status: string
         }
         Insert: {
@@ -233,12 +241,14 @@ export type Database = {
           customer_id?: string | null
           date?: string
           due_date?: string
+          external_order_id?: string | null
           id?: string
           invoice_no: string
           item?: string
           owner_id?: string
           paid?: number
           rep_id?: string | null
+          source_app?: string | null
           status?: string
         }
         Update: {
@@ -247,12 +257,14 @@ export type Database = {
           customer_id?: string | null
           date?: string
           due_date?: string
+          external_order_id?: string | null
           id?: string
           invoice_no?: string
           item?: string
           owner_id?: string
           paid?: number
           rep_id?: string | null
+          source_app?: string | null
           status?: string
         }
         Relationships: [
@@ -778,6 +790,54 @@ export type Database = {
           updated_at?: string
         }
         Relationships: []
+      }
+      product_external_aliases: {
+        Row: {
+          created_at: string
+          external_name: string
+          id: string
+          normalized_external_name: string
+          owner_id: string
+          product_id: string
+          sold_unit_type: string
+          source_app: string
+        }
+        Insert: {
+          created_at?: string
+          external_name: string
+          id?: string
+          normalized_external_name: string
+          owner_id: string
+          product_id: string
+          sold_unit_type?: string
+          source_app: string
+        }
+        Update: {
+          created_at?: string
+          external_name?: string
+          id?: string
+          normalized_external_name?: string
+          owner_id?: string
+          product_id?: string
+          sold_unit_type?: string
+          source_app?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "product_external_aliases_owner_id_fkey"
+            columns: ["owner_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "product_external_aliases_product_id_fkey"
+            columns: ["product_id"]
+            isOneToOne: false
+            referencedRelation: "products"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       reps: {
         Row: {

@@ -166,6 +166,55 @@ export function useCreditInvoices(repFilter?: string) {
   })
 }
 
+/**
+ * Keys (`sourceApp:externalOrderId`) of invoices already imported from a
+ * marketplace. Reads the base tables directly because `v_credit_invoices`
+ * predates the `source_app` / `external_order_id` columns and does not expose
+ * them. Used by the marketplace importer to flag duplicate uploads before the
+ * database's partial unique indexes reject them.
+ *
+ * PostgREST caps a single response at 1000 rows, so both tables are paged.
+ */
+export function useImportedExternalOrderKeys() {
+  return useQuery({
+    queryKey: ['imported-external-order-keys'],
+    queryFn: async () => {
+      const pageSize = 1000
+      type KeyRow = { source_app: string | null; external_order_id: string | null }
+
+      const fetchTable = async (table: 'cash_invoices' | 'credit_invoices'): Promise<KeyRow[]> => {
+        const rows: KeyRow[] = []
+        for (let from = 0; ; from += pageSize) {
+          const { data, error } = await supabase
+            .from(table)
+            .select('source_app, external_order_id')
+            .not('external_order_id', 'is', null)
+            .order('id', { ascending: true })
+            .range(from, from + pageSize - 1)
+          if (error) throw error
+          const batch = (data || []) as KeyRow[]
+          rows.push(...batch)
+          if (batch.length < pageSize) break
+        }
+        return rows
+      }
+
+      const [cashRows, creditRows] = await Promise.all([
+        fetchTable('cash_invoices'),
+        fetchTable('credit_invoices'),
+      ])
+
+      const keys = new Set<string>()
+      for (const row of [...cashRows, ...creditRows]) {
+        if (row.source_app && row.external_order_id) {
+          keys.add(`${row.source_app}:${row.external_order_id}`)
+        }
+      }
+      return keys
+    },
+  })
+}
+
 export type UnpaidCreditInvoice = {
   invoice_id: string
   invoice_no: string

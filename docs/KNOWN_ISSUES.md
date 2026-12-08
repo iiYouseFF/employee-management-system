@@ -3,7 +3,7 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0052_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0056_…` or later, never edit applied files)
 
 **Status (2026-12-02):** migrations through `0051_fix_credit_limit_lookup` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now
@@ -24,12 +24,18 @@ entry. `0044` re-applied the products catalog import after the reset, `0045` see
 from `seed/customers_clean.xlsx`, `0046` added the rep `call_customers` permission; `0047`
 temporarily inverted the customer opening balance before `0048` restored the receivable
 convention; `0049` included that opening balance in the statements-list current receivable.
-`0050` unified the live receivable as `opening + confirmed credit invoices - down payments - all payments - credit-balance returns`, added `customers.credit_limit`, added `v_customer_live_balances`, made `v_credit_invoices`/`v_customer_statement`/`kpi_summary`/`receivables_aging` use that canonical balance, and added projected-balance credit-limit validation in `save_credit_invoice()`. `0051` fixed `v_customer_live_balances` to append `credit_limit` at the end (0050 accidentally omitted it, breaking the new validation lookup). The next free remote number is `0052`.
+`0050` unified the live receivable as `opening + confirmed credit invoices - down payments - all payments - credit-balance returns`, added `customers.credit_limit`, added `v_customer_live_balances`, made `v_credit_invoices`/`v_customer_statement`/`kpi_summary`/`receivables_aging` use that canonical balance, and added projected-balance credit-limit validation in `save_credit_invoice()`. `0051` fixed `v_customer_live_balances` to append `credit_limit` at the end (0050 accidentally omitted it, breaking the new validation lookup), and `0051_product_packaging_units` added multi-unit packaging (`sold_unit_type`, `unit_label`, `conversion_factor`, `base_qty`) to invoice/supplier/purchase lines and the invoice RPCs. `0052` added the customer address, `0053` hardened the supplier-purchase edit delta check, `0054` added the marketplace import columns, and `0055` restored the packaging-aware invoice RPCs that `0054` had overwritten. **The next free remote number is `0056`.**
+
+### Marketplace import + packaging RPC restore (`0054` → `0055`, applied 2026-12-05)
+
+`0054_external_marketplace_import.sql` added `product_external_aliases`, `source_app`/`external_order_id` on both invoice tables, partial unique indexes on `(owner_id, source_app, external_order_id)`, and recreated `save_cash_invoice`/`save_credit_invoice`. It rebuilt those functions from the **pre-`0051`** bodies, silently dropping `resolve_line_packaging()`, `sold_unit_type`/`unit_label`/`conversion_factor`/`base_qty` persistence, base-unit ATP/on-hand checks, the zero-quantity guard and base-qty stock movements. The live data impact was zero only because no product was marked as packaged yet.
+
+`0055_restore_packaging_invoice_rpcs.sql` recreates both RPCs from the `0051` packaging bodies **and** keeps `source_app`/`external_order_id` (signatures unchanged). On invoice edits it preserves the existing provenance when the caller omits those keys (`COALESCE(NULLIF(new,''), existing)`), so editing an imported invoice no longer wipes its duplicate guard. It also adds `source_app` domain CHECKs on both invoice tables and a read-only rep `SELECT` policy on `product_external_aliases` (writes stay manager-only). Live verification: both functions contain the packaging and external-field branches, preserve provenance on UPDATE, the two CHECK constraints exist, and the rep policy is present.
 
 **Migration filename note:** both applied migrations use the `0031_` prefix locally
 (`0031_unpaid_overdue_invoices.sql` and `0031_product_customer_breakdown_fix.sql`); the remote
 tracks them under distinct timestamp versions. They are applied files and must not be renamed;
-use `0052_` or later for the next remote migration. Never force-apply the local `0038` file after
+use `0056_` or later for the next remote migration. Never force-apply the local `0038` file after
 the `0042` reset; its history row now records it as applied. The products import file also uses
 the `0042_` prefix; see the duplicate-version hazard below.
 
@@ -85,6 +91,13 @@ filename would run the import before the reset and lose the catalog. `0044_repla
 re-applies the same idempotent import after the reset, so replayed environments end with the same
 883 products and 38 categories. Neither applied file was edited or renamed.
 
+**Same hazard, `0051`:** `0051_fix_credit_limit_lookup.sql` and
+`0051_product_packaging_units.sql` share a prefix but are independent fixes applied under distinct
+remote timestamps, so ordering between them is not guaranteed on a fresh replay (the packaging
+migration recreates the invoice RPCs, the lookup fix recreates a view). `0055` rebuilds both RPCs
+from the `0051` packaging body, so a replay that runs the RPC-related files in any order still lands
+on the packaging-aware functions; keep that in mind when adding further RPC overrides and never
+assume one `0051_` file implies the other. Do not rename applied files.
 Rollback: `seed/rollback_0042_import_products.sql` deletes the imported SKUs and category names in
 one transaction; do not run it after creating new products or categories with those same values.
 
@@ -300,6 +313,7 @@ prior convention was retained to avoid unrelated churn. Regenerate again after a
 
 ## 2. Configuration / quality
 
+- **`xlsx@0.18.5` advisory.** The marketplace importer parses user-supplied workbooks in-browser with SheetJS 0.18.5, which carries known prototype-pollution / ReDoS advisories. It is lazy-loaded into the importer chunk only (removed from the eager vendor bundle), so it does not affect normal page loads, but migrating to the maintained SheetJS distribution is recommended before exposing the importer broadly.
 - **TypeScript `strict` is OFF** (`tsconfig.app.json`, `tsconfig.node.json`). Enabling it is recommended
   but will surface many `strictNullChecks` / implicit-any errors (~159 explicit `any` usages exist).
   Do this as a dedicated, staged effort.

@@ -96,6 +96,16 @@ Two roles are stored and verified in Supabase:
 
 ---
 
+### 📥 Marketplace Import (استيراد كرتونة / مكسب)
+
+- Import Cartona / MaxAB order exports (`.xlsx`, `.xls`, `.csv`) entirely in the browser from either the Cash or Credit tab.
+- Three-tier product matching: learned alias → whole-word token suggestion → manual search. Manual mappings are remembered in `product_external_aliases`.
+- Auto-creates missing customers (name + phone, assigned to the chosen rep) and dedupes them within a batch.
+- Uploading the same order twice is blocked by `(owner_id, source_app, external_order_id)`; generated invoices keep their provenance when edited.
+- Per-order failures are reported with the database reason, and a customer created just before a failed invoice is cleaned up.
+
+---
+
 ### 💳 Payments (الدفعات)
 
 - Record money received from customers, with date, amount, method, reference, and optional note.
@@ -337,7 +347,8 @@ src/
   features/                      # One folder per business capability
     auth/                        # Login, useAuth, ChangePasswordModal, recoveryMode
     sales/                       # CashTab, CreditTab, ReturnsTab, invoice editor,
-                                 # bulk matrix, useInvoices, useSalesReturns
+                                 # bulk matrix, marketplace import (MarketplaceImportModal,
+                                 # marketplaceImport), useInvoices, useSalesReturns
     customers/                   # CustomersTab
     payments/                    # PaymentsTab
     suppliers/                   # Directory, purchases, returns, payments, statement tabs + useSuppliers/useSupplierReturns
@@ -360,7 +371,7 @@ src/
   styles/
     index.css                    # Tailwind base + design tokens + component classes
 supabase/
-  migrations/                    # Additive SQL migrations (0001–0049 applied; next free 0050; 0004–0006 skipped historically; local 0038 recorded as applied via 0043)
+  migrations/                    # Additive SQL migrations (0001–0055 applied; next free 0056; 0004–0006 skipped historically; local 0038 recorded as applied via 0043)
 docs/
   APP_SUMMARY.md                 # Technical reference: schema, RPCs, workflows
   SYSTEM_ARCHITECTURE.md         # High-level architecture & tech stack

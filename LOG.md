@@ -1,5 +1,15 @@
 ﻿# LOG
 
+## 2026-12-08 - Screenshot/PDF marketplace order importer
+- Track: feature (checkpoint approved earlier in thread). Kept existing Excel/CSV importer and added a parallel screenshot/PDF batch importer for Cartona/MaxAB/other orders.
+- DB: no new migration (requested 0030 name conflicted with existing migration and schema was already applied by 0054/0055). Reused `product_external_aliases`, `source_app`/`external_order_id`, and existing save RPCs.
+- Added `supabase/functions/parse-order-document/index.ts` (Supabase Edge Function): verifies JWT + `public.is_manager()`, reads `GEMINI_API_KEY` / optional `GEMINI_MODEL` (default `gemini-3.8-flash`), validates file type/count/size, calls Gemini generateContent with JSON schema, returns normalized orders.
+- Added `src/features/sales/OrderDocumentImportModal.tsx`: drag/drop + picker + Ctrl+V paste, client-side image resize/compression (max 1400px / 2MB each, 6 files / 5MB total per batch), Gemini extraction, review with duplicate guard, phone/name customer match or auto-create, product alias/suggestion/manual mapping + package/unit toggle, alias upsert, sequential posting via existing cash/credit save RPCs with progress/errors.
+- Wired lazy "استيراد بالصورة / PDF" buttons into CashTab and CreditTab.
+- Fixes during rollout: surfaced real Edge Function JSON errors in UI; diagnosed missing `GEMINI_API_KEY` (500) then compute-limit 546 from oversized payloads; redeployed function (v6) with tighter request bounds (max 6 files, ~2MB/file, ~4.5MB total decoded).
+- Verification Gate: `npm run typecheck` PASS; `npm run lint` PASS (pre-existing warnings only); `npm run build` PASS (pre-existing chunk-size warning only).
+- Remaining manual checks: deploy/set Gemini secret in target env, real screenshot/PDF extraction, mobile/RTL sanity, Vercel deploy confirmation.
+
 ## 2026-05-16 - Phase 2 start
 - Track: feature - unify design system, reorganize navigation, enforce mobile responsiveness.
 - Confirmed by user. Investigated current shell, tokens, modal, tabs, auth, and deployment setup.
@@ -417,3 +427,25 @@
 - Reviewer subagent (read-only): PASS WITH NOTES. Fixed actionable notes: Cash/Credit/Returns row serials now use filtered counts; removed searchable `'-'` supplier fallback in supplier tabs; Payments search now matches displayed payment-method label; `SearchableCustomer` accepts/forwards `disabled`; `SearchableSelect` follows document LTR/RTL dir. Accepted notes: inline field callbacks defeat `useMemo` but keep Map lookups fresh; some pre-existing `any` remains outside the search-specific changes.
 - No SQL/RLS changes. `PLAN.md` section appended.
 - Commit `64e5b2c` pushed to `main`; Vercel production deployment `dpl_KymujUt6qJnFbQUMXod9naPZDKPe` reached READY and is aliased to https://tawreed-zeta.vercel.app (HTTP 200). This docs-only follow-up records the status; no application code changed after verification.
+
+## 2026-12-05 - Cartona/MaxAB marketplace batch importer
+- Track: feature. Plan checkpoint approved; governed by `docs/workflows/TRACKS.md`. Migration `0054` was applied to project `pswyzpadnicjwdqgwwtd` before this entry.
+- DB (migration `0054`, additive/idempotent): `product_external_aliases` (per-owner alias of an external product title -> `products.id`, RLS enabled with a manager policy, unique on `owner_id, source_app, normalized_external_name`); `source_app` + `external_order_id` on `cash_invoices` and `credit_invoices` with partial unique indexes (`WHERE external_order_id IS NOT NULL`) so re-uploading a file cannot double-import an order; `save_cash_invoice` / `save_credit_invoice` recreated with identical signatures to persist the two new fields from the `p_invoice` JSON. No applied migration edited, no data rewritten.
+- Parser `src/features/sales/marketplaceImport.ts`: SheetJS in-browser read (`.xlsx` / `.xls` / `.csv`), Arabic/English header detection with manual remap, Excel serial + DMY/ISO date normalization, order grouping by external order id (synthetic `ROW-n` when absent), phone/name customer matching, and three-tier product matching (exact alias -> token overlap >= 60% -> manual).
+- Modal `src/features/sales/MarketplaceImportModal.tsx`: three steps (source/file -> review/mapping -> result). Per-order include toggle, duplicate badge, customer selection or auto-create, rep selection, per-line product picker + package/unit toggle, ready counter, sequential posting with progress and per-order failure count. Aliases are upserted when a product is mapped or the unit is changed. Batch customer creation is deduped by normalized phone/name.
+- Duplicate lookup now uses a dedicated `useImportedExternalOrderKeys` hook reading the base invoice tables, because `v_credit_invoices` predates `source_app` / `external_order_id`; the DB partial unique index remains the hard guard.
+- CashTab and CreditTab each render the modal behind an import button (`initialType` `cash` / `credit`), hidden when the tab is read-only.
+- Types merged into `src/shared/types/supabase.ts`; `xlsx` added to dependencies.
+- Verification Gate: `npm run typecheck` PASS; `npm run lint` PASS (pre-existing warnings only, no new ones); `npm run build` PASS (pre-existing chunk-size warning only).
+- Reviewer subagent pass pending at time of writing; append the verdict after it returns.
+- Manual sample-file verification (25 orders, remap one product, re-upload to confirm duplicate prevention + alias auto-match) still pending.
+
+
+## 2026-12-05 - Fix 0054 packaging regression + marketplace importer hardening
+- Track: migration then bugfix (approved). Reviewer returned FAIL: 0054 rebuilt save_cash_invoice/save_credit_invoice from the pre-0051 bodies, dropping multi-unit packaging (resolve_line_packaging, sold_unit_type/unit_label/conversion_factor/base_qty, base-unit ATP/on-hand checks, zero-qty guard, base-qty stock movements). Live impact was zero only because no product had has_package = true.
+- Applied new additive migration \ 055_restore_packaging_invoice_rpcs.sql\ to \pswyzpadnicjwdqgwwtd\: both RPCs recreated from the 0051 packaging bodies with source_app/external_order_id still persisted; UPDATE now uses COALESCE(NULLIF(new,''), existing) so editing an imported invoice keeps its duplicate guard; source_app CHECKs added to both invoice tables; reps get a read-only SELECT policy on product_external_aliases. Signatures unchanged. Live verification: both functions contain packaging + external branches and preserve provenance; constraints and rep policy present.
+- Importer bugfix pass: per-order DB error reasons shown in step 3; auto-created customers are deleted when their invoice fails (and removed from the batch cache); representative_id is passed on auto-create (0035 rep policy); header detection is exact-first then whole-word with no generic-word stealing (Order Date no longer becomes order id); unitPrice included in the manual-mapping gate; zero qty/price orders are counted as invalid and blocked; synthetic ids use a per-file prefix (name+size+first row hash); due dates use local-time addDays from shared format; suggested matches are unchecked until confirmed; fuzzy matching uses whole words (with Arabic ال tolerance); alias cache has loading/error state and refreshes after an upsert; empty-file review state added; duplicate-key fetch pages past 1000 rows.
+- Lazy-loaded the import modal (React.lazy + Suspense) and excluded SheetJS from the eager vendor chunk in vite.config.ts: vendor 1,146 kB -> 816 kB, importer chunk 353 kB loaded on demand.
+- Docs: README feature/structure updated; docs/KNOWN_ISSUES.md documents 0054->0055, updates the next free number to 0056 and notes the SheetJS advisory.
+- Verification Gate (re-run after final edits): npm run typecheck PASS; npm run lint PASS (pre-existing warnings only, no new ones); npm run build PASS (pre-existing chunk-size warning only). Independent reviewer subagent could not run this turn (provider usage limit); manual code/SQL spot-check confirmed 0055 restores packaging + preserves provenance + adds constraints/policies, and importer UI has no RTL/logical-utility/any violations in new code.
+- Manual sample-file verification still pending (real Cartona/MaxAB CSV/XLSX: 25 orders, remap one product, re-upload to confirm duplicate prevention + alias auto-match).

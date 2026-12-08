@@ -1,4 +1,4 @@
-﻿import { useState, useMemo, useEffect } from 'react'
+﻿import { useState, useMemo, useEffect, lazy, Suspense } from 'react'
 import { addDays, formatMoney, formatNumber, getTodayISO } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import Modal from '@/shared/ui/Modal'
@@ -31,9 +31,13 @@ import {
 } from '@/features/inventory/useInventory'
 import { useAuth } from '@/features/auth/useAuth'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
+import type { CustomerLike } from '@/features/sales/marketplaceImport'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import { useSettings } from '@/features/settings/useSettings'
+
+const MarketplaceImportModal = lazy(() => import('@/features/sales/MarketplaceImportModal'))
+const OrderDocumentImportModal = lazy(() => import('@/features/sales/OrderDocumentImportModal'))
 
 const formatDate = (value?: string) =>
   value ? new Date(value).toLocaleDateString('ar-EG') : '-'
@@ -479,6 +483,8 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
   }
 
   const [searchTerm, setSearchTerm] = useState('')
+  const [importModalOpen, setImportModalOpen] = useState(false)
+  const [documentImportOpen, setDocumentImportOpen] = useState(false)
   const { preset, from, to, setPreset, setFrom, setTo, reset } = useDatePreset('all')
 
   const dateScopedInvoices = useMemo(() => {
@@ -595,7 +601,23 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
               <span className="num font-extrabold text-sm">{formatMoney(filteredTotals.remaining)}</span>
             </div>
             {!isReadOnly && (
-              <button type="button" onClick={openNew} className="app-btn app-btn-primary">+ فاتورة آجلة جديدة</button>
+              <>
+                <button type="button" onClick={openNew} className="app-btn app-btn-primary">+ فاتورة آجلة جديدة</button>
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
+                >
+                  📥 استيراد الملفات
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocumentImportOpen(true)}
+                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
+                >
+                  📷 استيراد بالصورة / PDF
+                </button>
+              </>
             )}
           </div>
         }
@@ -923,6 +945,34 @@ export default function CreditTab({ repFilter, reps, showToast, isReadOnly = fal
             }
           }}
         />
+      )}
+
+      {importModalOpen && (
+        <Suspense fallback={null}>
+          <MarketplaceImportModal
+            customers={customers as unknown as CustomerLike[]}
+            products={products}
+            reps={reps}
+            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialType="credit"
+            onClose={() => setImportModalOpen(false)}
+            onSaved={(msg) => showToast(msg)}
+          />
+        </Suspense>
+      )}
+
+      {documentImportOpen && (
+        <Suspense fallback={null}>
+          <OrderDocumentImportModal
+            customers={customers as unknown as CustomerLike[]}
+            products={products}
+            reps={reps}
+            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialType="credit"
+            onClose={() => setDocumentImportOpen(false)}
+            onSaved={(msg) => showToast(msg)}
+          />
+        </Suspense>
       )}
 
       {printPrompt && (

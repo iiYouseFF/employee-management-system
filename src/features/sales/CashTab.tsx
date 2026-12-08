@@ -1,4 +1,4 @@
-﻿import { useState, useMemo, useEffect } from 'react'
+﻿import { useState, useMemo, useEffect, lazy, Suspense } from 'react'
 import { formatMoney, formatNumber, getTodayISO } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import Modal from '@/shared/ui/Modal'
@@ -34,6 +34,11 @@ import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import { useSettings } from '@/features/settings/useSettings'
+
+import type { CustomerLike } from '@/features/sales/marketplaceImport'
+
+const MarketplaceImportModal = lazy(() => import('@/features/sales/MarketplaceImportModal'))
+const OrderDocumentImportModal = lazy(() => import('@/features/sales/OrderDocumentImportModal'))
 
 const formatDate = (value?: string) =>
   value ? new Date(value).toLocaleDateString('ar-EG') : '-'
@@ -365,6 +370,8 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
   const [editing, setEditing] = useState<Record<string, unknown> | null>(null)
   const [viewingId, setViewingId] = useState<string | null>(null)
   const [printPrompt, setPrintPrompt] = useState<{ id: string; invoiceNo?: string } | null>(null)
+  const [importModalOpen, setImportModalOpen] = useState(false)
+  const [documentImportOpen, setDocumentImportOpen] = useState(false)
   useEffect(() => { if (createSignal) { openNew(); onSignalHandled?.() } }, [createSignal]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const openNew = () => {
@@ -511,7 +518,23 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
               <span className="num font-extrabold text-sm">{formatMoney(filteredTotal)}</span>
             </div>
             {!isReadOnly && (
-              <button type="button" onClick={openNew} className="app-btn app-btn-primary">+ فاتورة نقدية جديدة</button>
+              <>
+                <button type="button" onClick={openNew} className="app-btn app-btn-primary">+ فاتورة نقدية جديدة</button>
+                <button
+                  type="button"
+                  onClick={() => setImportModalOpen(true)}
+                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
+                >
+                  📥 استيراد الملفات
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDocumentImportOpen(true)}
+                  className="app-btn app-btn-ghost px-4 text-xs font-bold"
+                >
+                  📷 استيراد بالصورة / PDF
+                </button>
+              </>
             )}
           </div>
         }
@@ -823,6 +846,33 @@ export default function CashTab({ repFilter, reps, showToast, isReadOnly = false
           invoiceNo={printPrompt.invoiceNo}
           onClose={() => setPrintPrompt(null)}
         />
+      )}
+
+      {importModalOpen && (
+        <Suspense fallback={null}>
+          <MarketplaceImportModal
+            customers={customers as unknown as CustomerLike[]}
+            products={products}
+            reps={reps}
+            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialType="cash"
+            onClose={() => setImportModalOpen(false)}
+            onSaved={(msg) => showToast(msg)}
+          />
+        </Suspense>
+      )}
+      {documentImportOpen && (
+        <Suspense fallback={null}>
+          <OrderDocumentImportModal
+            customers={customers as unknown as CustomerLike[]}
+            products={products}
+            reps={reps}
+            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            initialType="cash"
+            onClose={() => setDocumentImportOpen(false)}
+            onSaved={(msg) => showToast(msg)}
+          />
+        </Suspense>
       )}
       {printSizePrompt}
     </div>

@@ -1,0 +1,484 @@
+-- Migration 0054: External marketplace (Cartona / MaxAB) batch import support.
+--
+-- Adds:
+--   1. public.product_external_aliases — remembers the mapping from a raw
+--      Cartona/MaxAB product title to an internal products.id (per owner/app),
+--      so future imports auto-match without asking again.
+--   2. source_app + external_order_id columns on cash_invoices / credit_invoices
+--      with partial unique indexes, so re-uploading the same daily file cannot
+--      double-import an order.
+--   3. save_cash_invoice(jsonb, jsonb) and save_credit_invoice(jsonb, jsonb,
+--      boolean) recreated with IDENTICAL signatures that additionally persist
+--      source_app / external_order_id read from the p_invoice JSON object.
+--      Existing two/three-argument callers are unchanged.
+--
+-- Additive & idempotent: CREATE TABLE IF NOT EXISTS, ADD COLUMN IF NOT EXISTS,
+-- CREATE UNIQUE INDEX IF NOT EXISTS, CREATE OR REPLACE FUNCTION. No applied
+-- migration is edited and no existing data is rewritten.
+--
+-- Rollback notes (run manually in a NEW migration, never edit this file):
+--   DROP TABLE IF EXISTS public.product_external_aliases;
+--   DROP INDEX IF EXISTS public.idx_cash_invoices_external_order;
+--   DROP INDEX IF EXISTS public.idx_credit_invoices_external_order;
+--   ALTER TABLE public.cash_invoices
+--     DROP COLUMN IF EXISTS source_app, DROP COLUMN IF EXISTS external_order_id;
+--   ALTER TABLE public.credit_invoices
+--     DROP COLUMN IF EXISTS source_app, DROP COLUMN IF EXISTS external_order_id;
+--   Recreate public.save_cash_invoice(jsonb, jsonb) from
+--     0041_invoice_line_unit.sql and public.save_credit_invoice(jsonb, jsonb,
+--     boolean) from 0050_customer_opening_balance_ledger.sql (remove the
+--     source_app / external_order_id columns from the INSERT/UPDATE lists).
+
+-- ─── 1. Product external aliases ─────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS public.product_external_aliases (
+  id                        uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id                  uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  source_app                text NOT NULL CHECK (source_app IN ('cartona', 'maxab', 'other')),
+  external_name             text NOT NULL,
+  normalized_external_name  text NOT NULL,
+  product_id                uuid NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
+  sold_unit_type            text NOT NULL DEFAULT 'package' CHECK (sold_unit_type IN ('unit', 'package')),
+  created_at                timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (owner_id, source_app, normalized_external_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_external_aliases_owner
+  ON public.product_external_aliases (owner_id);
+
+ALTER TABLE public.product_external_aliases ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS product_external_aliases_manager_all ON public.product_external_aliases;
+CREATE POLICY product_external_aliases_manager_all
+  ON public.product_external_aliases
+  USING (public.is_manager() AND owner_id = public.current_owner_id())
+  WITH CHECK (public.is_manager() AND owner_id = public.current_owner_id());
+
+REVOKE ALL ON public.product_external_aliases FROM PUBLIC, anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.product_external_aliases TO authenticated, service_role;
+
+COMMENT ON TABLE public.product_external_aliases IS
+  'Remembers Cartona/MaxAB external product titles mapped to internal products for auto-matching on re-import.';
+
+-- ─── 2. Duplicate-import guard on invoices ───────────────────────────────────
+ALTER TABLE public.cash_invoices
+  ADD COLUMN IF NOT EXISTS source_app text,
+  ADD COLUMN IF NOT EXISTS external_order_id text;
+
+ALTER TABLE public.credit_invoices
+  ADD COLUMN IF NOT EXISTS source_app text,
+  ADD COLUMN IF NOT EXISTS external_order_id text;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cash_invoices_external_order
+  ON public.cash_invoices (owner_id, source_app, external_order_id)
+  WHERE external_order_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_credit_invoices_external_order
+  ON public.credit_invoices (owner_id, source_app, external_order_id)
+  WHERE external_order_id IS NOT NULL;
+
+-- ─── 3. save_cash_invoice (add source_app / external_order_id) ───────────────
+CREATE OR REPLACE FUNCTION public.save_cash_invoice(p_invoice jsonb, p_lines jsonb)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_owner_id      uuid := public.get_manager_id();
+  v_invoice_id    uuid;
+  v_status        text := COALESCE(p_invoice->>'status', 'confirmed');
+  v_prev_status   text := NULL;
+  v_allow_neg     boolean;
+  v_line          jsonb;
+  v_product_id    uuid;
+  v_qty           numeric(14,4);
+  v_unit_price    numeric(14,2);
+  v_atp           numeric(14,4);
+  v_avg_cost      numeric(14,2);
+  v_product_name  text;
+  v_pids          uuid[];
+BEGIN
+  IF NOT (public.is_manager() OR public.rep_has_permission('create_cash_invoice')) THEN
+    RAISE EXCEPTION 'forbidden';
+  END IF;
+
+  IF public.is_sales_rep() THEN
+    IF NOT public.rep_can_write_for(
+      NULLIF(p_invoice->>'rep_id', '')::uuid,
+      NULLIF(p_invoice->>'customer_id', '')::uuid
+    ) THEN
+      RAISE EXCEPTION 'forbidden';
+    END IF;
+    p_invoice := jsonb_set(p_invoice, '{rep_id}', to_jsonb(public.get_current_rep_id()::text));
+  END IF;
+
+  SELECT allow_negative_stock INTO v_allow_neg
+  FROM public.app_settings WHERE owner_id = v_owner_id;
+  v_allow_neg := COALESCE(v_allow_neg, false);
+
+  SELECT array_agg(DISTINCT (l->>'product_id')::uuid)
+  INTO v_pids
+  FROM jsonb_array_elements(p_lines) l
+  WHERE (l->>'product_id') IS NOT NULL AND (l->>'product_id') != '';
+
+  IF v_pids IS NOT NULL AND array_length(v_pids, 1) > 0 THEN
+    IF EXISTS (
+      SELECT 1 FROM public.products p
+      WHERE p.id = ANY(v_pids) AND p.owner_id IS DISTINCT FROM v_owner_id
+    ) THEN
+      RAISE EXCEPTION 'forbidden';
+    END IF;
+    PERFORM id FROM public.products
+    WHERE id = ANY(v_pids) AND owner_id = v_owner_id
+    ORDER BY id FOR UPDATE;
+  END IF;
+
+  IF p_invoice->>'id' IS NOT NULL AND p_invoice->>'id' != '' THEN
+    v_invoice_id := (p_invoice->>'id')::uuid;
+
+    IF public.is_sales_rep() AND NOT EXISTS (
+      SELECT 1 FROM public.cash_invoices ci
+      WHERE ci.id = v_invoice_id AND ci.owner_id = v_owner_id
+        AND ci.rep_id = public.get_current_rep_id()
+    ) THEN
+      RAISE EXCEPTION 'forbidden';
+    END IF;
+
+    SELECT status INTO v_prev_status
+    FROM public.cash_invoices
+    WHERE id = v_invoice_id AND owner_id = v_owner_id;
+
+    UPDATE public.cash_invoices SET
+      date       = (p_invoice->>'date')::date,
+      invoice_no = p_invoice->>'invoice_no',
+      customer_id= NULLIF(p_invoice->>'customer_id','' )::uuid,
+      rep_id     = NULLIF(p_invoice->>'rep_id','' )::uuid,
+      item       = COALESCE(p_invoice->>'item', ''),
+      notes      = p_invoice->>'notes',
+      status     = v_status,
+      source_app = NULLIF(p_invoice->>'source_app',''),
+      external_order_id = NULLIF(p_invoice->>'external_order_id',''),
+      amount     = 0
+    WHERE id = v_invoice_id AND owner_id = v_owner_id;
+
+    IF v_prev_status = 'confirmed' THEN
+      INSERT INTO public.stock_movements
+        (owner_id, product_id, movement_type, qty, unit_cost, avg_cost_snapshot,
+         reference_type, reference_id, notes, created_by)
+      SELECT
+        owner_id, product_id, 'adjustment',
+        -1 * qty,
+        unit_cost, unit_cost,
+        'reversal', id,
+        'تصحيح تعديل فاتورة نقدية ' || v_invoice_id::text,
+        auth.uid()
+      FROM public.stock_movements
+      WHERE reference_type = 'cash_invoice'
+        AND reference_id = v_invoice_id
+        AND owner_id = v_owner_id
+        AND movement_type = 'out';
+    END IF;
+
+    DELETE FROM public.invoice_lines
+    WHERE invoice_type = 'cash' AND invoice_id = v_invoice_id AND owner_id = v_owner_id;
+
+  ELSE
+    INSERT INTO public.cash_invoices
+      (owner_id, date, invoice_no, customer_id, rep_id, item, notes, status, source_app, external_order_id, amount)
+    VALUES (
+      v_owner_id,
+      (p_invoice->>'date')::date,
+      p_invoice->>'invoice_no',
+      NULLIF(p_invoice->>'customer_id','' )::uuid,
+      NULLIF(p_invoice->>'rep_id','' )::uuid,
+      COALESCE(p_invoice->>'item', ''),
+      p_invoice->>'notes',
+      v_status,
+      NULLIF(p_invoice->>'source_app',''),
+      NULLIF(p_invoice->>'external_order_id',''),
+      0
+    )
+    RETURNING id INTO v_invoice_id;
+  END IF;
+
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_lines)
+  LOOP
+    v_product_id  := (v_line->>'product_id')::uuid;
+    v_qty         := (v_line->>'qty')::numeric;
+    v_unit_price  := (v_line->>'unit_price')::numeric;
+
+    v_atp := public.product_atp(v_owner_id, v_product_id);
+    IF NOT v_allow_neg AND v_status != 'cancelled' AND v_atp < v_qty THEN
+      SELECT name_ar INTO v_product_name FROM public.products WHERE id = v_product_id;
+      RAISE EXCEPTION 'الكمية المتاحة للطلب (ATP) من "%" هي % فقط والمطلوب %',
+        COALESCE(v_product_name, v_product_id::text), v_atp, v_qty;
+    END IF;
+
+    v_avg_cost := public.product_avg_cost(v_owner_id, v_product_id);
+
+    INSERT INTO public.invoice_lines
+      (owner_id, invoice_type, invoice_id, product_id, qty, unit_price, unit)
+    VALUES (
+      v_owner_id, 'cash', v_invoice_id, v_product_id, v_qty, v_unit_price,
+      NULLIF(btrim(v_line->>'unit'), '')
+    );
+
+    IF v_status = 'confirmed' THEN
+      INSERT INTO public.stock_movements
+        (owner_id, product_id, movement_type, qty, unit_cost, avg_cost_snapshot,
+         reference_type, reference_id, notes, created_by)
+      VALUES (
+        v_owner_id, v_product_id, 'out', -v_qty,
+        v_unit_price, v_avg_cost,
+        'cash_invoice', v_invoice_id,
+        'فاتورة نقدية ' || (p_invoice->>'invoice_no'),
+        auth.uid()
+      );
+    END IF;
+  END LOOP;
+
+  UPDATE public.cash_invoices
+  SET amount = COALESCE((
+    SELECT SUM(line_total)
+    FROM public.invoice_lines
+    WHERE invoice_type = 'cash' AND invoice_id = v_invoice_id
+  ), 0)
+  WHERE id = v_invoice_id;
+
+  RETURN v_invoice_id;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.save_cash_invoice(jsonb, jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_cash_invoice(jsonb, jsonb) TO authenticated, service_role;
+
+-- ─── 4. save_credit_invoice (add source_app / external_order_id) ─────────────
+CREATE OR REPLACE FUNCTION public.save_credit_invoice(
+  p_invoice jsonb,
+  p_lines jsonb,
+  p_manager_override boolean DEFAULT false
+)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $function$
+DECLARE
+  v_owner_id      uuid := public.get_manager_id();
+  v_invoice_id    uuid;
+  v_customer_id   uuid;
+  v_allow_neg     boolean;
+  v_line          jsonb;
+  v_product_id    uuid;
+  v_qty           numeric(14,4);
+  v_unit_price    numeric(14,2);
+  v_on_hand       numeric(14,4);
+  v_avg_cost      numeric(14,2);
+  v_product_name  text;
+  v_pids          uuid[];
+  v_amount        numeric(14,2);
+  v_new_amount    numeric(14,2);
+  v_down_payment  numeric(14,2);
+  v_old_amount    numeric(14,2) := 0;
+  v_old_paid      numeric(14,2) := 0;
+  v_credit_limit  numeric(14,2);
+  v_live_balance  numeric;
+  v_projected     numeric;
+  v_actor         text;
+BEGIN
+  IF NOT (public.is_manager() OR public.rep_has_permission('create_credit_invoice')) THEN
+    RAISE EXCEPTION 'forbidden';
+  END IF;
+
+  IF public.is_sales_rep() THEN
+    IF NOT public.rep_can_write_for(
+      NULLIF(p_invoice->>'rep_id', '')::uuid,
+      NULLIF(p_invoice->>'customer_id', '')::uuid
+    ) THEN
+      RAISE EXCEPTION 'forbidden';
+    END IF;
+    p_invoice := jsonb_set(p_invoice, '{rep_id}', to_jsonb(public.get_current_rep_id()::text));
+  END IF;
+
+  v_customer_id := NULLIF(p_invoice->>'customer_id', '')::uuid;
+  v_down_payment := COALESCE((p_invoice->>'paid')::numeric, 0);
+
+  SELECT COALESCE(SUM((l->>'qty')::numeric * (l->>'unit_price')::numeric), 0)
+  INTO v_new_amount
+  FROM jsonb_array_elements(p_lines) l
+  WHERE (l->>'product_id') IS NOT NULL AND (l->>'product_id') != ''
+    AND (l->>'qty') IS NOT NULL AND (l->>'unit_price') IS NOT NULL;
+
+  IF p_invoice->>'id' IS NOT NULL AND p_invoice->>'id' != '' THEN
+    SELECT COALESCE(amount, 0), COALESCE(paid, 0)
+    INTO v_old_amount, v_old_paid
+    FROM public.credit_invoices
+    WHERE id = (p_invoice->>'id')::uuid AND owner_id = v_owner_id;
+  END IF;
+
+  -- Projected balance includes the opening balance via v_customer_live_balances.
+  -- For edits, replace the current invoice contribution rather than adding it twice.
+  IF v_customer_id IS NOT NULL THEN
+    SELECT credit_limit, live_balance
+    INTO v_credit_limit, v_live_balance
+    FROM public.v_customer_live_balances
+    WHERE customer_id = v_customer_id AND owner_id = v_owner_id;
+
+    v_projected := COALESCE(v_live_balance, 0)
+      - COALESCE(v_old_amount, 0) + COALESCE(v_old_paid, 0)
+      + COALESCE(v_new_amount, 0) - COALESCE(v_down_payment, 0);
+
+    IF COALESCE(v_credit_limit, 0) > 0
+       AND v_projected > v_credit_limit
+       AND NOT (p_manager_override AND public.is_manager()) THEN
+      RAISE EXCEPTION
+        'الرصيد المتوقع بعد الفاتورة (%) يتجاوز حد الائتمان المسموح (%) للعميل. استخدم تجاوز المدير إذا لزم.',
+        v_projected, v_credit_limit;
+    END IF;
+  END IF;
+
+  SELECT allow_negative_stock INTO v_allow_neg
+  FROM public.app_settings WHERE owner_id = v_owner_id;
+  v_allow_neg := COALESCE(v_allow_neg, false);
+
+  SELECT array_agg(DISTINCT (l->>'product_id')::uuid)
+  INTO v_pids
+  FROM jsonb_array_elements(p_lines) l
+  WHERE (l->>'product_id') IS NOT NULL AND (l->>'product_id') != '';
+
+  IF v_pids IS NOT NULL AND array_length(v_pids, 1) > 0 THEN
+    IF EXISTS (
+      SELECT 1 FROM public.products p
+      WHERE p.id = ANY(v_pids) AND p.owner_id IS DISTINCT FROM v_owner_id
+    ) THEN
+      RAISE EXCEPTION 'forbidden';
+    END IF;
+    PERFORM id FROM public.products
+    WHERE id = ANY(v_pids) AND owner_id = v_owner_id
+    ORDER BY id FOR UPDATE;
+  END IF;
+
+  IF p_invoice->>'id' IS NOT NULL AND p_invoice->>'id' != '' THEN
+    v_invoice_id := (p_invoice->>'id')::uuid;
+
+    IF public.is_sales_rep() AND NOT EXISTS (
+      SELECT 1 FROM public.credit_invoices ci
+      WHERE ci.id = v_invoice_id AND ci.owner_id = v_owner_id
+        AND ci.rep_id = public.get_current_rep_id()
+    ) THEN
+      RAISE EXCEPTION 'forbidden';
+    END IF;
+
+    UPDATE public.credit_invoices SET
+      date       = (p_invoice->>'date')::date,
+      invoice_no = p_invoice->>'invoice_no',
+      customer_id= NULLIF(p_invoice->>'customer_id','')::uuid,
+      rep_id     = NULLIF(p_invoice->>'rep_id','')::uuid,
+      item       = COALESCE(p_invoice->>'item', ''),
+      due_date   = NULLIF(p_invoice->>'due_date','')::date,
+      source_app = NULLIF(p_invoice->>'source_app',''),
+      external_order_id = NULLIF(p_invoice->>'external_order_id',''),
+      amount     = 0
+    WHERE id = v_invoice_id AND owner_id = v_owner_id;
+
+    INSERT INTO public.stock_movements
+      (owner_id, product_id, movement_type, qty, unit_cost, avg_cost_snapshot,
+       reference_type, reference_id, notes, created_by)
+    SELECT
+      owner_id, product_id, 'adjustment', -1 * qty, unit_cost, unit_cost,
+      'reversal', id,
+      'تصحيح تعديل فاتورة آجلة ' || v_invoice_id::text,
+      auth.uid()
+    FROM public.stock_movements
+    WHERE reference_type = 'credit_invoice'
+      AND reference_id = v_invoice_id
+      AND owner_id = v_owner_id
+      AND movement_type = 'out';
+
+    DELETE FROM public.invoice_lines
+    WHERE invoice_type = 'credit' AND invoice_id = v_invoice_id AND owner_id = v_owner_id;
+
+  ELSE
+    INSERT INTO public.credit_invoices
+      (owner_id, date, invoice_no, customer_id, rep_id, item, due_date, source_app, external_order_id, amount, paid)
+    VALUES (
+      v_owner_id,
+      (p_invoice->>'date')::date,
+      p_invoice->>'invoice_no',
+      NULLIF(p_invoice->>'customer_id','')::uuid,
+      NULLIF(p_invoice->>'rep_id','')::uuid,
+      COALESCE(p_invoice->>'item', ''),
+      NULLIF(p_invoice->>'due_date','')::date,
+      NULLIF(p_invoice->>'source_app',''),
+      NULLIF(p_invoice->>'external_order_id',''),
+      0,
+      COALESCE((p_invoice->>'paid')::numeric, 0)
+    )
+    RETURNING id INTO v_invoice_id;
+  END IF;
+
+  FOR v_line IN SELECT * FROM jsonb_array_elements(p_lines)
+  LOOP
+    v_product_id := (v_line->>'product_id')::uuid;
+    v_qty        := (v_line->>'qty')::numeric;
+    v_unit_price := (v_line->>'unit_price')::numeric;
+
+    v_on_hand := public.product_on_hand(v_owner_id, v_product_id);
+    IF NOT v_allow_neg AND v_on_hand < v_qty THEN
+      SELECT name_ar INTO v_product_name FROM public.products WHERE id = v_product_id;
+      RAISE EXCEPTION 'الكمية المتاحة من "%" هي % فقط ولا تكفي لإتمام الفاتورة',
+        COALESCE(v_product_name, v_product_id::text), v_on_hand;
+    END IF;
+
+    v_avg_cost := public.product_avg_cost(v_owner_id, v_product_id);
+
+    INSERT INTO public.invoice_lines
+      (owner_id, invoice_type, invoice_id, product_id, qty, unit_price, unit)
+    VALUES (
+      v_owner_id, 'credit', v_invoice_id, v_product_id, v_qty, v_unit_price,
+      NULLIF(btrim(v_line->>'unit'), '')
+    );
+
+    INSERT INTO public.stock_movements
+      (owner_id, product_id, movement_type, qty, unit_cost, avg_cost_snapshot,
+       reference_type, reference_id, notes, created_by)
+    VALUES (
+      v_owner_id, v_product_id, 'out', -v_qty,
+      v_unit_price, v_avg_cost,
+      'credit_invoice', v_invoice_id,
+      'فاتورة آجلة ' || (p_invoice->>'invoice_no'),
+      auth.uid()
+    );
+  END LOOP;
+
+  UPDATE public.credit_invoices
+  SET amount = COALESCE((
+    SELECT SUM(line_total)
+    FROM public.invoice_lines
+    WHERE invoice_type = 'credit' AND invoice_id = v_invoice_id
+  ), 0)
+  WHERE id = v_invoice_id
+  RETURNING amount INTO v_amount;
+
+  IF p_manager_override THEN
+    SELECT COALESCE(email, 'مستخدم') INTO v_actor
+    FROM auth.users WHERE id = auth.uid();
+    v_actor := COALESCE(v_actor, 'مستخدم');
+
+    INSERT INTO public.notifications (
+      owner_id, recipient_user_id, category, severity, title, message, target_tab, target_id
+    ) VALUES (
+      v_owner_id, NULL, 'override', 'warning',
+      'تجاوز حد الائتمان',
+      format('تم حفظ فاتورة آجل %s بقيمة %s ج.م مع تجاوز حد الائتمان بواسطة %s.',
+        COALESCE(p_invoice->>'invoice_no', '-'), COALESCE(v_amount, 0)::text, v_actor),
+      'credit', v_invoice_id
+    );
+  END IF;
+
+  RETURN v_invoice_id;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.save_credit_invoice(jsonb, jsonb, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_credit_invoice(jsonb, jsonb, boolean) TO authenticated, service_role;

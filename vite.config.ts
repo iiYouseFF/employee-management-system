@@ -15,6 +15,9 @@ export default defineConfig({
       output: {
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return
+          // Keep SheetJS in the lazily-loaded importer chunk instead of the
+          // eagerly-loaded vendor bundle.
+          if (id.includes('xlsx')) return
           if (id.includes('recharts') || id.includes('d3-')) return 'charts'
           if (id.includes('@supabase')) return 'supabase'
           if (id.includes('react-router') || id.includes('react-dom') || id.includes('/react/')) return 'react'

@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react'
 import Modal from '@/shared/ui/Modal'
 import { usePrintPrompt } from '@/shared/ui/PrintSizePrompt'
-import { formatNumber } from '@/shared/lib/format'
+import { formatNumber, parseMoneyInput } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import { useInvoiceDetails, type InvoiceDetails, type InvoiceType } from '@/hooks/useInvoices'
 import { useSettings } from '@/features/settings/useSettings'
 import { printInvoice, shareInvoiceWhatsApp } from '@/features/reporting/pdfGenerators'
 import { buildInvoicePdfInput } from '@/features/sales/invoicePdfInput'
-import { exportCSV } from '@/features/reporting/csv'
+import { exportStructuredCSV, type CsvCellValue } from '@/features/reporting/csv'
 import { useAuth } from '@/features/auth/useAuth'
 
 interface InvoiceDetailsModalProps {
@@ -18,27 +18,21 @@ interface InvoiceDetailsModalProps {
 
 type BusyAction = 'whatsapp' | 'print' | 'csv' | null
 
-const CSV_HEADERS = [
-  'رقم الفاتورة',
-  'التاريخ',
-  'العميل',
-  'الهاتف',
-  'العنوان',
-  'المندوب',
-  'الصنف',
-  'الوحدة',
-  'الكمية',
-  'سعر الوحدة',
-  'إجمالي السطر',
-  'إجمالي الفاتورة',
-  'المدفوع',
-  'المتبقي',
-] as const
-
 function displayDate(value?: string | null): string {
   if (!value) return '-'
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString('ar-EG')
+}
+
+function csvDate(value?: string | null): string {
+  if (!value) return '-'
+  const trimmed = String(value).trim()
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10)
+  return displayDate(trimmed)
+}
+
+function csvMoney(value: number): string {
+  return parseMoneyInput(value).toFixed(2)
 }
 
 function money(value: number): string {
@@ -94,36 +88,106 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
   )
 
   const exportCsv = (data: InvoiceDetails) => {
-    const base = {
-      'رقم الفاتورة': data.invoice_no,
-      'التاريخ': displayDate(data.date),
-      'العميل': data.customer_name,
-      'الهاتف': data.customer_phone || '-',
-      'العنوان': data.customer_address || '-',
-      'المندوب': data.rep_name,
-      'إجمالي الفاتورة': money(data.amount),
-      'المدفوع': money(data.total_paid),
-      'المتبقي': money(data.remaining),
-    }
-    const rows = data.lines.length
-      ? data.lines.map((line) => ({
-          ...base,
-          'الصنف': line.product?.name_ar || line.product?.name_en || line.product?.sku || data.item || '-',
-          'الوحدة': line.unit_label || resolveProductUnit(line.unit),
-          'الكمية': formatNumber(line.qty),
-          'سعر الوحدة': money(line.unit_price),
-          'إجمالي السطر': money(line.line_total),
-        }))
-      : [{
-          ...base,
-          'الصنف': data.item || 'بيان الفاتورة',
-          'الوحدة': '-',
-          'الكمية': '1',
-          'سعر الوحدة': money(data.amount),
-          'إجمالي السطر': money(data.amount),
-        }]
+    const invoiceStatus = paymentStatus(data).label
+    const rows: CsvCellValue[][] = [
+      [companyName, documentBadge],
+      [],
+      ['بيانات الفاتورة'],
+      ['رقم الفاتورة', data.invoice_no, '', 'الحالة', invoiceStatus],
+      invoiceType === 'credit'
+        ? ['التاريخ', csvDate(data.date), '', 'تاريخ الاستحقاق', csvDate(data.due_date)]
+        : ['التاريخ', csvDate(data.date), '', 'المندوب', data.rep_name],
+      ['العميل', data.customer_name, '', 'الهاتف', data.customer_phone || '-'],
+      invoiceType === 'credit'
+        ? ['العنوان', data.customer_address || '-', '', 'المندوب', data.rep_name]
+        : ['العنوان', data.customer_address || '-'],
+    ]
 
-    exportCSV(`فاتورة_${data.invoice_no || 'invoice'}.csv`, rows, [...CSV_HEADERS])
+    if (data.notes || data.item) {
+      rows.push(['ملاحظات / البيان', data.notes || data.item])
+    }
+
+    const hasSku = data.lines.some((line) => Boolean(line.product?.sku))
+    const summaryPrefix = Array<string>(hasSku ? 5 : 4).fill('')
+
+    rows.push(
+      [],
+      ['بنود الفاتورة'],
+      hasSku
+        ? ['#', 'الصنف', 'كود الصنف', 'الوحدة', 'الكمية', 'سعر الوحدة', 'إجمالي السطر']
+        : ['#', 'الصنف', 'الوحدة', 'الكمية', 'سعر الوحدة', 'إجمالي السطر']
+    )
+
+    if (data.lines.length) {
+      data.lines.forEach((line, index) => {
+        const productName = line.product?.name_ar || line.product?.name_en || line.product?.sku || data.item || '-'
+        const unitLabel = line.unit_label || resolveProductUnit(line.unit)
+        rows.push(
+          hasSku
+            ? [
+                index + 1,
+                productName,
+                line.product?.sku || '-',
+                unitLabel,
+                line.qty,
+                csvMoney(line.unit_price),
+                csvMoney(line.line_total),
+              ]
+            : [
+                index + 1,
+                productName,
+                unitLabel,
+                line.qty,
+                csvMoney(line.unit_price),
+                csvMoney(line.line_total),
+              ]
+        )
+      })
+    } else {
+      rows.push(
+        hasSku
+          ? [1, data.item || 'بيان الفاتورة', '-', '-', 1, csvMoney(data.amount), csvMoney(data.amount)]
+          : [1, data.item || 'بيان الفاتورة', '-', 1, csvMoney(data.amount), csvMoney(data.amount)]
+      )
+    }
+
+    rows.push(
+      [...summaryPrefix, 'إجمالي الفاتورة', csvMoney(data.amount)],
+      [...summaryPrefix, 'المدفوع', csvMoney(data.total_paid)],
+      [...summaryPrefix, 'المتبقي', csvMoney(data.remaining)]
+    )
+
+    if (
+      invoiceType === 'credit' &&
+      (data.payments.length > 0 || data.down_payment > 0 || data.pooled_payments > 0)
+    ) {
+      rows.push(
+        [],
+        ['سجل المدفوعات'],
+        ['#', 'التاريخ', 'البيان', 'المرجع', 'المبلغ']
+      )
+      if (data.down_payment > 0) {
+        rows.push([0, csvDate(data.date), 'مدفوع مقدمًا', data.invoice_no, csvMoney(data.down_payment)])
+      }
+      data.payments.forEach((payment, index) => {
+        rows.push([
+          index + 1,
+          csvDate(payment.date),
+          payment.method || '-',
+          payment.reference || '-',
+          csvMoney(payment.amount),
+        ])
+      })
+      if (data.pooled_payments > 0) {
+        rows.push(['•', '-', 'تخصيص مدفوعات غير مرتبطة', '-', csvMoney(data.pooled_payments)])
+      }
+      rows.push(
+        ['', '', '', 'إجمالي المسدد', csvMoney(data.total_paid)],
+        ['', '', '', 'المتبقي', csvMoney(data.remaining)]
+      )
+    }
+
+    exportStructuredCSV(`فاتورة_${data.invoice_no || 'invoice'}.csv`, rows)
   }
 
   const runAction = async (action: Exclude<BusyAction, null>) => {

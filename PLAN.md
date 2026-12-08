@@ -1,4 +1,33 @@
-﻿# Phase 2 — Unified Design System, Navigation, Mobile Responsiveness
+﻿# Screenshot/PDF marketplace order importer
+
+## Goal
+Allow managers to import Cartona/MaxAB (and similar) orders from screenshots/PDFs in batches: extract with Gemini, review/map products/customers, then post as cash/credit invoices with duplicate protection.
+
+## Scope
+- `supabase/functions/parse-order-document/index.ts` (new Edge Function)
+- `src/features/sales/OrderDocumentImportModal.tsx` (new modal)
+- `src/features/sales/CashTab.tsx`, `src/features/sales/CreditTab.tsx` (entry buttons)
+- Reuse existing marketplace import helpers/RPCs/schema (`0054`/`0055`)
+
+## Decisions
+- Kept existing Excel/CSV importer; added screenshot/PDF importer alongside it.
+- No new migration/type regen: required DB fields already exist (`0054_external_marketplace_import.sql`, `0055_restore_packaging_invoice_rpcs.sql`); next free migration remains `0056`.
+- Edge Function deployed to Supabase project `pswyzpadnicjwdqgwwtd` (`parse-order-document`, v6, JWT + `is_manager()` required). Uses `GEMINI_API_KEY` and optional `GEMINI_MODEL` (default `gemini-3.8-flash`).
+- Batch posting is sequential per order via existing `save_cash_invoice`/`save_credit_invoice` (each call atomic; DB unique index is final duplicate guard).
+- Payload bounded to avoid Edge runtime 546 compute/resource failures (max 6 files, ~2MB/file, ~4.5MB total decoded; client also compresses).
+
+## Checklist
+- [x] Edge function implemented + deployed (v6 ACTIVE)
+- [x] Frontend modal implemented (upload/paste/compress/review/post)
+- [x] Cash/Credit tabs wired
+- [x] Error handling shows real function error body
+- [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
+- [ ] Manual real-file verification (screenshots/PDFs, duplicates, mobile 375px/RTL)
+- [ ] Vercel production deploy READY for pushed commit
+
+---
+
+# Phase 2 - Unified Design System, Navigation, Mobile Responsiveness
 
 ## Goal
 Unify the visual system, reorganize app navigation into 3 domain clusters, and enforce full mobile responsiveness across all modules.
@@ -510,3 +539,70 @@ same everywhere. Track: `feature` (plan approved 2026-12-04 under
 - [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
 - [x] Reviewer pass on the diff (PASS WITH NOTES: fixed row-serials to use filtered counts in Cash/Credit/Returns, removed searchable `'-'` supplier fallback, searched payment method by displayed label, added `disabled` to `SearchableCustomer`, made `SearchableSelect` honor LTR dir; remaining notes: inline filter callbacks defeat memoization but are safe, some pre-existing `any` remains outside changed search logic)
 - [x] Commit `64e5b2c` pushed to `main`; Vercel production `dpl_KymujUt6qJnFbQUMXod9naPZDKPe` READY, aliased to https://tawreed-zeta.vercel.app (HTTP 200)
+
+# Cartona / MaxAB marketplace batch importer
+
+## Goal
+Import a daily Cartona or MaxAB Excel/CSV file in the browser, review product and
+customer mapping, and post all orders as cash or credit invoices in one pass
+without double-importing the same order.
+
+## Decisions
+- Migration `0054` (applied to `pswyzpadnicjwdqgwwtd`): new
+  `product_external_aliases` table, `source_app` / `external_order_id` on both
+  invoice tables with partial unique indexes, and `save_cash_invoice` /
+  `save_credit_invoice` recreated with identical signatures to persist the new
+  fields from the `p_invoice` JSON.
+- Migration `0055_restore_packaging_invoice_rpcs.sql` (applied): `0054` had
+  rebuilt both save RPCs from the pre-`0051` bodies, dropping multi-unit
+  packaging. `0055` restores the packaging-aware bodies and keeps the external
+  fields, preserves provenance when an invoice is edited (`COALESCE`), adds
+  `source_app` CHECKs, and grants reps read-only access to learned aliases.
+- Client-side parsing with SheetJS (`xlsx`); the file never leaves the browser.
+  The modal is `React.lazy`-loaded and SheetJS is excluded from the eager
+  vendor chunk, so parsing code loads only when the importer opens.
+- Three-tier product matching: exact alias hit -> whole-word token-overlap
+  suggestion (>= 60%) -> manual `SearchableSelect`. Suggested matches are
+  unchecked until the user confirms; unmapped lines block posting.
+- Default invoice type follows the tab (`cash` / `credit`) and can be switched
+  in the modal; lines default to package units and can be toggled to single unit.
+- Duplicate detection reads the base invoice tables directly (paged, since
+  PostgREST caps at 1000 rows), because `v_credit_invoices` predates the new
+  columns. The DB partial unique index is the final guard if the UI check races.
+- Unknown customers are auto-created from name + phone with the order's rep,
+  deduped within a batch, and deleted again if their invoice fails. Files without
+  an order-id column get a per-file synthetic prefix so re-uploads still match.
+  Alias learning is best-effort; reps can read aliases, writes stay manager-only.
+
+## Scope
+- `supabase/migrations/0054_external_marketplace_import.sql`
+- `supabase/migrations/0055_restore_packaging_invoice_rpcs.sql`
+- `src/shared/types/supabase.ts`
+- `src/features/sales/marketplaceImport.ts` (parser, header detection, matching)
+- `src/features/sales/MarketplaceImportModal.tsx` (3-step import modal)
+- `src/features/sales/useInvoices.ts` (`useImportedExternalOrderKeys`)
+- `src/features/sales/CashTab.tsx`, `src/features/sales/CreditTab.tsx`
+- `vite.config.ts` (SheetJS kept in the lazy importer chunk)
+- `package.json` / `package-lock.json` (`xlsx`)
+
+## Acceptance criteria
+- [x] Import button opens the modal from both Cash and Credit tabs with the
+      matching default invoice type
+- [x] Header auto-detection (exact + whole-word, no generic-word stealing) plus
+      manual remap for product / qty / price / order / customer / phone / date
+- [x] Exact alias auto-match, suggested match requires confirmation, unmapped
+      lines and zero qty/price block posting
+- [x] Re-uploading an imported order flags it as duplicate (cash and credit) and
+      excludes it from the batch; editing an imported invoice keeps its guard
+- [x] Manual mapping upserts an alias and auto-matches on the next import
+- [x] Unknown customers auto-created once per batch from name + phone, with the
+      order's rep, and rolled back when their invoice fails
+- [x] Per-order failures show the database reason in step 3
+- [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only);
+      build PASS (SheetJS split into the lazy importer chunk)
+- [x] Reviewer: initial independent review FAIL (blocking packaging regression in `0054`);
+      fixed via `0055` plus M1–M6/m1–m3/m5/m6/m9/m10/m11 follow-ups. Final
+      re-review subagent could not run in this turn (provider usage limit) — gate
+      is green and manual code/RPC checks above were completed.
+- [ ] Manual sample-file verification (25 orders, remap one product, re-upload)
+
