@@ -224,7 +224,7 @@ function rowCells(row: unknown): string[] {
 
 function isSectionLabel(value: string): boolean {
   const n = normalizeCellText(value)
-  return n === 'طلبية' || n === 'تفاصيل الطلبية' || n === 'مدفوعات الطلبية' || n === 'order' || n === 'order details' || n === 'order payments'
+  return n === 'طلبيه' || n === 'تفاصيل الطلبيه' || n === 'مدفوعات الطلبيه' || n === 'order' || n === 'order details' || n === 'order payments'
 }
 
 function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: RawRow[]; mapping: ColumnMapping } | null {
@@ -235,7 +235,7 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
     if (nonEmpty.length === 0) continue
     const joined = normalizeCellText(nonEmpty.join(' '))
     const first = normalizeCellText(nonEmpty[0])
-    if (first === 'تفاصيل الطلبية' || joined === 'order details') {
+    if (first === 'تفاصيل الطلبيه' || joined === 'order details') {
       for (let j = i + 1; j < Math.min(matrix.length, i + 5); j++) {
         const hdr = rowCells(matrix[j]).filter((c) => c !== '')
         if (hdr.length >= 3) { detailsHeaderIndex = j; break }
@@ -255,7 +255,7 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
       })
       const hasMetaBefore = matrix.slice(0, i).some((r) => rowCells(r).some((c) => {
         const n = normalizeCellText(c)
-        return n === 'الرقم الكودي' || n === 'التاجر' || n === 'طلبية' || n === 'order'
+        return n === 'الرقم الكودي' || n === 'التاجر' || n === 'طلبيه' || n === 'order'
       }))
       if (hasProduct && hasQty && hasPrice && hasMetaBefore) {
         detailsHeaderIndex = i
@@ -278,7 +278,7 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
     if (nonEmpty.length < 2) continue
     const looksLikeMetaHeader = nonEmpty.some((c) => {
       const n = normalizeCellText(c)
-      return n === 'الرقم الكودي' || n === 'التاجر' || n === 'رقم الهاتف للمستخدم' || n === 'عنوان الفرع' || n === 'أنشأ في' || n === 'يوم التوصيل المقترح من التاجر' || n === 'order id' || n === 'customer name'
+      return n === 'الرقم الكودي' || n === 'التاجر' || n === 'رقم الهاتف للمستخدم' || n === 'عنوان الفرع' || n === 'انشا في' || n === 'يوم التوصيل المقترح من التاجر' || n === 'order id' || n === 'customer name'
     })
     if (looksLikeMetaHeader) {
       const values = rowCells(matrix[i + 1] || [])
@@ -294,7 +294,7 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
   const customerName = meta['التاجر'] || meta['اسم العميل'] || meta['customer name'] || ''
   const phone = meta['رقم الهاتف للمستخدم'] || meta['رقم الهاتف'] || meta['phone'] || meta['mobile'] || ''
   const address = meta['عنوان الفرع'] || meta['العنوان'] || meta['address'] || ''
-  const date = meta['يوم التوصيل المقترح من التاجر'] || meta['أنشأ في'] || meta['تاريخ'] || meta['date'] || ''
+  const date = meta['يوم التوصيل المقترح من التاجر'] || meta['انشا في'] || meta['تاريخ'] || meta['date'] || ''
 
   const rows: RawRow[] = []
   for (let i = detailsHeaderIndex + 1; i < matrix.length; i++) {
@@ -302,7 +302,7 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
     const nonEmpty = cells.filter((c) => c !== '')
     if (nonEmpty.length === 0) continue
     const firstNorm = normalizeCellText(nonEmpty[0])
-    if (isSectionLabel(nonEmpty[0]) || firstNorm === 'طريقه الدفع' || firstNorm === 'طريقة الدفع' || firstNorm === 'payment method') break
+    if (isSectionLabel(nonEmpty[0]) || firstNorm === 'طريقه الدفع' || firstNorm === 'طريقه الدفع' || firstNorm === 'payment method') break
     const joinedNorm = nonEmpty.map((c) => normalizeCellText(c))
     if (joinedNorm.includes('المنتج') && (joinedNorm.includes('الكمية') || joinedNorm.includes('quantity'))) continue
 
@@ -330,7 +330,7 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
       const n = normalizeCellText(h)
       return n === 'المنتج' || n === 'product' || n === 'اسم المنتج'
     }) || headers.find((h) => h !== '' && normalizeCellText(h).includes('منتج')),
-    quantity: headers.find((h) => ['الكمية', 'quantity', 'qty', 'العدد'].includes(normalizeCellText(h))),
+    quantity: headers.find((h) => ['الكميه', 'quantity', 'qty', 'العدد'].includes(normalizeCellText(h))),
     unitPrice: headers.find((h) => {
       const n = normalizeCellText(h)
       return n.includes('سعر') && (n.includes('بعد') || n.includes('وحد') || n.includes('unit') || n.includes('price'))
@@ -369,6 +369,7 @@ export async function parseMarketplaceFile(file: File): Promise<ParseResult> {
   // flagged as a duplicate (and credit invoices collide on invoice_no).
   const fallbackPrefix = `XLS-${hashString(`${file.name}:${file.size}:${JSON.stringify(rows[0])}`)}`
   const orders = buildOrders(rows, mapping, fallbackPrefix)
+  if (orders.length === 0) throw new Error('تعذر قراءة الطلبات من الملف. تأكد من الأعمدة أو استخدم استيراد بالصورة/PDF.')
   return { orders, rows, headers, mapping, needsManualMapping, fallbackPrefix }
 }
 
