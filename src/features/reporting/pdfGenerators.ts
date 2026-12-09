@@ -1032,22 +1032,20 @@ export function buildInvoicePdfHtml({
   const rowsHtml = lines.length
     ? lines
         .map(
-          (line, index) => `
+          (line) => `
             <tr>
-              <td class="num">${esc(index + 1)}</td>
               <td>${esc(productName(line))}</td>
-              <td>${esc(line.unit_label || resolveProductUnit(line.unit || line.product?.unit))}</td>
               <td class="num">${esc(formatNumber(line.qty))}</td>
+              <td>${esc(line.unit_label || resolveProductUnit(line.unit || line.product?.unit))}</td>
               <td class="num">${esc(formatNumber(line.unit_price))}</td>
               <td class="num">${esc(fmtMoney(line.line_total))}</td>
             </tr>`
         )
         .join('')
     : `<tr>
-          <td class="num">1</td>
           <td>${esc(item || 'بيان الفاتورة')}</td>
-          <td>-</td>
           <td class="num">1</td>
+          <td>-</td>
           <td class="num">${esc(formatNumber(amount))}</td>
           <td class="num">${esc(fmtMoney(amount))}</td>
         </tr>`
@@ -1125,33 +1123,42 @@ export function buildInvoicePdfHtml({
     : ''
 
   const bodyHtml = `
+    <style>
+      .invoice-items { table-layout: fixed; }
+      .invoice-items th, .invoice-items td { padding-inline: 3px; }
+      .invoice-items .col-product { width: 32%; }
+      .invoice-items .col-qty { width: 16%; }
+      .invoice-items .col-unit { width: 10%; }
+      .invoice-items .col-price { width: 20%; }
+      .invoice-items .col-total { width: 22%; }
+      .invoice-items th.col-qty, .invoice-items td.col-qty { text-align: center; }
+    </style>
     <section class="pdf-section">
       <h3 class="pdf-section-title">بنود الفاتورة</h3>
       <div class="pdf-table-wrap">
-        <table class="pdf-table">
+        <table class="pdf-table invoice-items">
           <thead>
             <tr>
-              <th class="num" style="width:32px;">#</th>
-              <th>المنتج</th>
-              <th style="width:56px;">الوحدة</th>
-              <th class="num" style="width:64px;">الكمية</th>
-              <th class="num" style="width:80px;">سعر الوحدة</th>
-              <th class="num" style="width:96px;">إجمالي السطر</th>
+              <th class="col-product">المنتج</th>
+              <th class="num col-qty">الكمية</th>
+              <th class="col-unit">الوحدة</th>
+              <th class="num col-price">سعر الوحدة</th>
+              <th class="num col-total">إجمالي السطر</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
           <tfoot>
             ${discount_amount > 0 ? `
             <tr>
-              <td colspan="5">الإجمالي قبل الخصم</td>
+              <td colspan="4">الإجمالي قبل الخصم</td>
               <td class="num">${esc(fmtMoney(subtotal_amount ?? (amount + discount_amount)))}</td>
             </tr>
             <tr>
-              <td colspan="5">الخصم</td>
+              <td colspan="4">الخصم</td>
               <td class="num">- ${esc(fmtMoney(discount_amount))}</td>
             </tr>` : ''}
             <tr class="row-total">
-              <td colspan="5">${discount_amount > 0 ? 'الإجمالي الكلي (الصافي)' : 'الإجمالي الكلي'}</td>
+              <td colspan="4">${discount_amount > 0 ? 'الإجمالي الكلي (الصافي)' : 'الإجمالي الكلي'}</td>
               <td class="num">${esc(fmtMoney(amount))}</td>
             </tr>
           </tfoot>

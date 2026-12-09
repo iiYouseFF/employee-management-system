@@ -309,10 +309,9 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
               <table className="app-table">
                 <thead>
                   <tr>
-                    <th className="w-12 text-center">#</th>
-                    <th>المنتج</th>
+                    <th className="w-[32%]">المنتج</th>
+                    <th className="w-32 text-center">الكمية</th>
                     <th className="w-24 text-center">الوحدة</th>
-                    <th className="w-24 text-end">الكمية</th>
                     <th className="w-28 text-end">سعر الوحدة</th>
                     <th className="w-32 text-end">إجمالي السطر</th>
                   </tr>
@@ -320,17 +319,15 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
                 <tbody>
                   {details.lines.length === 0 ? (
                     <tr>
-                      <td className="text-center font-mono text-xs">1</td>
                       <td className="font-semibold text-slate-800">{details.item || 'بيان الفاتورة'}</td>
+                      <td className="text-center font-mono tabular-nums">1</td>
                       <td className="text-center text-xs text-slate-500">-</td>
-                      <td className="text-end font-mono tabular-nums">1</td>
                       <td className="text-end font-mono tabular-nums">{money(details.amount)}</td>
                       <td className="text-end font-mono font-bold tabular-nums">{money(details.amount)}</td>
                     </tr>
                   ) : (
                     details.lines.map((line, index) => (
                       <tr key={line.id || index}>
-                        <td className="text-center font-mono text-xs text-slate-500">{index + 1}</td>
                         <td>
                           <div className="font-semibold text-slate-800">
                             {line.product?.name_ar || line.product?.name_en || line.product?.sku || details.item || '-'}
@@ -342,11 +339,8 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
                             <div className="text-[10px] font-mono text-slate-400" dir="ltr">SKU: {line.product.sku}</div>
                           )}
                         </td>
+                        <td className="text-center font-mono tabular-nums">{formatNumber(line.qty)}</td>
                         <td className="text-center text-xs text-slate-600">{line.unit_label || resolveProductUnit(line.unit)}</td>
-                        <td className="text-end font-mono tabular-nums">
-                          {formatNumber(line.qty)}
-                          <span className="text-[10px] text-slate-500 ms-1">{line.unit_label || resolveProductUnit(line.unit)}</span>
-                        </td>
                         <td className="text-end font-mono tabular-nums">{money(line.unit_price)}</td>
                         <td className="text-end font-mono font-bold tabular-nums">{money(line.line_total)}</td>
                       </tr>
@@ -357,13 +351,13 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
                   {details.discount_amount > 0 && (
                     <>
                       <tr className="bg-slate-50 font-bold text-slate-700">
-                        <td colSpan={5} className="text-end">الإجمالي قبل الخصم</td>
+                        <td colSpan={4} className="text-end">الإجمالي قبل الخصم</td>
                         <td className="text-end font-mono font-bold tabular-nums" dir="ltr">
                           {money(details.subtotal_amount)} ج.م
                         </td>
                       </tr>
                       <tr className="bg-amber-50/70 font-bold text-amber-800">
-                        <td colSpan={5} className="text-end">الخصم</td>
+                        <td colSpan={4} className="text-end">الخصم</td>
                         <td className="text-end font-mono font-bold tabular-nums" dir="ltr">
                           - {money(details.discount_amount)} ج.م
                         </td>
@@ -371,7 +365,7 @@ export default function InvoiceDetailsModal({ invoiceId, invoiceType, onClose }:
                     </>
                   )}
                   <tr className="font-extrabold text-[#103352]">
-                    <td colSpan={5} className="text-end">
+                    <td colSpan={4} className="text-end">
                       {details.discount_amount > 0 ? 'الإجمالي الكلي (الصافي)' : 'الإجمالي الكلي'}
                     </td>
                     <td className="text-end font-mono text-base font-extrabold tabular-nums" dir="ltr">
