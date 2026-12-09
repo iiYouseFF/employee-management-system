@@ -7,6 +7,14 @@ export interface RepFormValues {
   is_active?: boolean
 }
 
+/** Transient login fields: never stored directly on the reps row. */
+export interface RepAuthFields {
+  username?: string | null
+  password?: string | null
+}
+
+export type RepSubmitValues = RepFormValues & RepAuthFields
+
 export interface RepDirectoryRow {
   rep_id: string
   name: string

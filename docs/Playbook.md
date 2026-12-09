@@ -43,7 +43,7 @@ The system has two types of users.
 
 ### Signing In
 1. Open the system in your browser at `http://localhost:5173` (or your deployment URL).
-2. Enter your registered phone number and password (phone-first login; an email alias also works).
+2. Enter your username and password (internal username login; there is no public signup).
 3. The system automatically verifies your role:
    - If the account belongs to a registered sales rep, Sales Rep mode is activated and a badge appears: `Sales Rep: [Name] (View Only)`.
    - If the account belongs to the owner, you enter in Manager mode with full permissions.

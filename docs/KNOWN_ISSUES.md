@@ -3,7 +3,7 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0057_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0059_…` or later, never edit applied files)
 
 **Status (2026-12-02):** migrations through `0051_fix_credit_limit_lookup` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now
@@ -24,7 +24,7 @@ entry. `0044` re-applied the products catalog import after the reset, `0045` see
 from `seed/customers_clean.xlsx`, `0046` added the rep `call_customers` permission; `0047`
 temporarily inverted the customer opening balance before `0048` restored the receivable
 convention; `0049` included that opening balance in the statements-list current receivable.
-`0050` unified the live receivable as `opening + confirmed credit invoices - down payments - all payments - credit-balance returns`, added `customers.credit_limit`, added `v_customer_live_balances`, made `v_credit_invoices`/`v_customer_statement`/`kpi_summary`/`receivables_aging` use that canonical balance, and added projected-balance credit-limit validation in `save_credit_invoice()`. `0051` fixed `v_customer_live_balances` to append `credit_limit` at the end (0050 accidentally omitted it, breaking the new validation lookup), and `0051_product_packaging_units` added multi-unit packaging (`sold_unit_type`, `unit_label`, `conversion_factor`, `base_qty`) to invoice/supplier/purchase lines and the invoice RPCs. `0052` added the customer address, `0053` hardened the supplier-purchase edit delta check, `0054` added the marketplace import columns, `0055` restored the packaging-aware invoice RPCs that `0054` had overwritten, and `0056` added 25 missing supplier catalog products to `public.products`. **The next free remote number is `0057`.**
+`0050` unified the live receivable as `opening + confirmed credit invoices - down payments - all payments - credit-balance returns`, added `customers.credit_limit`, added `v_customer_live_balances`, made `v_credit_invoices`/`v_customer_statement`/`kpi_summary`/`receivables_aging` use that canonical balance, and added projected-balance credit-limit validation in `save_credit_invoice()`. `0051` fixed `v_customer_live_balances` to append `credit_limit` at the end (0050 accidentally omitted it, breaking the new validation lookup), and `0051_product_packaging_units` added multi-unit packaging (`sold_unit_type`, `unit_label`, `conversion_factor`, `base_qty`) to invoice/supplier/purchase lines and the invoice RPCs. `0052` added the customer address, `0053` hardened the supplier-purchase edit delta check, `0054` added the marketplace import columns, `0055` restored the packaging-aware invoice RPCs that `0054` had overwritten, `0056` added 25 missing supplier catalog products to `public.products`, `0057` renamed the 240 matched products to match the supplier CSV names (splitting `0106-0100` for Pepsi Star 355ml and assigning `0136-0002` to the tissue product), and `0058` replaced phone/fake-email auth with internal usernames (drops `get_email_by_phone()`, adds `reps.username`/`user_roles.username`/`is_active` + `auth_events`). **The next free remote number is `0059`.**
 
 ### Marketplace import + packaging RPC restore (`0054` → `0055`, applied 2026-12-05)
 
@@ -35,7 +35,7 @@ convention; `0049` included that opening balance in the statements-list current 
 **Migration filename note:** both applied migrations use the `0031_` prefix locally
 (`0031_unpaid_overdue_invoices.sql` and `0031_product_customer_breakdown_fix.sql`); the remote
 tracks them under distinct timestamp versions. They are applied files and must not be renamed;
-use `0057_` or later for the next remote migration. Never force-apply the local `0038` file after
+use `0058_` or later for the next remote migration. Never force-apply the local `0038` file after
 the `0042` reset; its history row now records it as applied. The products import file also uses
 the `0042_` prefix; see the duplicate-version hazard below.
 
@@ -226,7 +226,7 @@ rewrite stock rows). Reconcile affected products manually if such cycles occurre
 | 3 | ~~App calls `product_stock_summary_v3()` but no migration defines it~~ **Resolved by `0035`** — the function is now created explicitly with authenticated-only EXECUTE. |
 | 4 | `DROP FUNCTION product_stock_summary()` may be blocked by `stock_valuation()` dependency | `0020_expiry_and_stock_alerts.sql:76`; `0018_inventory.sql:588-605` | Drop/recreate both functions together in a new migration |
 | 5 | SECURITY DEFINER functions recreated with `search_path = public` (loses `pg_temp` hardening from `0014`) — **partially resolved**: `0035` covered the statement, invoice/return write, v3 stock and permission functions; `0036` covered the legacy stock functions; supplier-purchase functions from `0026`–`0029` remain open | `0018`, `0020`, `0021`, `0026`–`0029` | Re-apply `SET search_path = public, pg_temp` to the remaining supplier-purchase functions |
-| 6 | `get_email_by_phone()` granted to `anon` allows phone→email enumeration | `0016_phone_login_lookup.sql:10-23` | Restrict to authenticated callers or move server-side |
+| 6 | ~~`get_email_by_phone()` granted to `anon` allows phone→email enumeration~~ **Resolved by `0058`** — the function is dropped and username-only login replaces phone lookups. | `0016_phone_login_lookup.sql:10-23`; `0058_internal_username_auth.sql` | No further action |
 | 7 | ~~`v_customer_transactions` lost `security_invoker = true`~~ **Resolved by `0035`**; `customer_statement()` additionally filters `owner_id` and assigned-customer scope, with anon/PUBLIC EXECUTE revoked. | `0011_rbac_hardening.sql:481` vs `0022_customer_phone_payment_methods_and_statement_invoice_link.sql:90`, `0024_statement_reference_links.sql:19` | No further action; verify rep isolation if the view is recreated again |
 
 **Resolved (2026-11-26): sales reps could not read invoice lines for assigned customers.**

@@ -2,7 +2,7 @@ import { useMemo, useState, useEffect } from 'react'
 import { useRepDirectory, useReps } from '@/features/reps/useReps'
 import { cn, formatNumber } from '@/shared/lib/format'
 import { useTextFilter } from '@/shared/hooks/useTextFilter'
-import type { RepDirectoryRow, RepFormValues } from '@/features/reps/reps.types'
+import type { RepModalInitialValues } from '@/features/reps/RepModal'
 import Pagination from '@/shared/ui/Pagination'
 import PageHeader from '@/shared/ui/PageHeader'
 import FilterToolbar from '@/shared/ui/FilterToolbar'
@@ -11,9 +11,8 @@ import RepPermissionsModal from '@/features/reps/RepPermissionsModal'
 
 interface RepsTabProps {
   onAdd: () => void
-  onEdit: (rep: RepFormValues & { id: string }) => void
+  onEdit: (rep: RepModalInitialValues) => void
   onDelete: (rep: { id: string; name: string }) => void
-  showToast: (message: string) => void
 }
 
 type LinkFilter = 'all' | 'linked' | 'unlinked'
@@ -31,7 +30,7 @@ const initials = (name: string): string =>
     .map((part) => part.charAt(0))
     .join('')
 
-export default function RepsTab({ onAdd, onEdit, onDelete, showToast }: RepsTabProps) {
+export default function RepsTab({ onAdd, onEdit, onDelete }: RepsTabProps) {
   const { data: reps = [], isLoading, isError, error, refetch } = useRepDirectory()
   const { data: repRows = [], isLoading: repsLoading, isError: repsError } = useReps()
   const [permissionsRep, setPermissionsRep] = useState<{ id: string; name: string; permissions: unknown } | null>(null)
@@ -51,7 +50,7 @@ export default function RepsTab({ onAdd, onEdit, onDelete, showToast }: RepsTabP
   const filtered = useTextFilter(
     scopedReps,
     search,
-    (rep) => [rep.name, rep.email],
+    (rep) => [rep.name, rep.email, repRows.find((row) => row.id === rep.rep_id)?.username],
     (rep) => [rep.phone],
   )
 
@@ -84,24 +83,6 @@ export default function RepsTab({ onAdd, onEdit, onDelete, showToast }: RepsTabP
       { reps: 0, activeReps: 0, linked: 0, customers: 0, sales: 0, collected: 0, outstanding: 0 }
     )
   }, [reps])
-
-  const handleCopyInvite = async (rep: RepDirectoryRow) => {
-    if (rep.is_linked) {
-      showToast('هذا المندوب مرتبط بحساب دخول بالفعل')
-      return
-    }
-    if (!rep.email) {
-      showToast('أضف بريداً إلكترونياً للمندوب أولاً ليتمكن من التسجيل')
-      return
-    }
-    const link = `${window.location.origin}/login`
-    try {
-      await navigator.clipboard.writeText(`${rep.name} — ${rep.email}\n${link}`)
-      showToast('تم نسخ بيانات الدعوة ورابط التطبيق')
-    } catch {
-      showToast('تعذر النسخ التلقائي، انسخ الرابط يدوياً: ' + link)
-    }
-  }
 
   const kpis = [
     { label: 'إجمالي المناديب', value: formatNumber(totals.reps), hint: `${formatNumber(totals.activeReps)} نشط` },
@@ -246,13 +227,15 @@ export default function RepsTab({ onAdd, onEdit, onDelete, showToast }: RepsTabP
                                 : 'bg-amber-100 text-amber-700'
                             )}
                           >
-                            {rep.is_linked ? 'مرتبط' : 'بانتظار التسجيل'}
+                            {rep.is_linked ? 'مرتبط' : 'بدون حساب دخول'}
                           </span>
                         </div>
 
                         <div className="text-[11px] text-slate-500 mt-1 space-y-0.5">
                           <div className="truncate" dir="ltr">
-                            {rep.email || '— بدون بريد —'}
+                            {repRows.find((row) => row.id === rep.rep_id)?.username
+                              ? `@${repRows.find((row) => row.id === rep.rep_id)?.username}`
+                              : rep.email || '— بدون حساب دخول —'}
                           </div>
                           <div dir="ltr" className="tabular-nums">
                             {rep.phone ? (
@@ -357,17 +340,20 @@ export default function RepsTab({ onAdd, onEdit, onDelete, showToast }: RepsTabP
                     <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-100">
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const row = repRows.find((entry) => entry.id === rep.rep_id)
                           onEdit({
                             id: rep.rep_id,
                             name: rep.name,
-                            email: rep.email,
+                            username: row?.username ?? null,
+                            user_id: row?.user_id ?? null,
                             phone: rep.phone,
                             notes: rep.notes,
                             monthly_target: num(rep.monthly_target),
                             is_active: rep.is_active,
+                            is_linked: rep.is_linked,
                           })
-                        }
+                        }}
                         className="app-btn app-btn-ghost app-btn-sm"
                       >
                         تعديل
@@ -386,14 +372,6 @@ export default function RepsTab({ onAdd, onEdit, onDelete, showToast }: RepsTabP
                         className="app-btn app-btn-info app-btn-sm disabled:opacity-50"
                       >
                         الصلاحيات
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyInvite(rep)}
-                        disabled={rep.is_linked}
-                        className="app-btn app-btn-info app-btn-sm disabled:opacity-50"
-                      >
-                        {rep.is_linked ? 'مرتبط بالفعل' : 'نسخ الدعوة'}
                       </button>
                       <button
                         type="button"

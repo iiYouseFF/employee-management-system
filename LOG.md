@@ -1,5 +1,18 @@
 ﻿# LOG
 
+## 2026-12-09 - Internal username auth + manager-only staff provisioning
+- Track: migration → feature → bugfix/refactor → docs (checkpoint approved).
+- DB: added additive/idempotent `supabase/migrations/0058_internal_username_auth.sql`.
+  - Dropped the anon-callable `get_email_by_phone()` enumeration oracle (KNOWN_ISSUES #6, resolved).
+  - Added `reps.username` (format check + unique) and `user_roles.username/is_active`; backfilled both from existing email local-parts with global uniqueness, then rewrote `reps.email`, `auth.users.email` and `auth.identities.identity_data` to `<username>@elmasrya.internal`.
+  - Hardened `current_role_name()` (inactive reps/managers lose their role) and removed the empty-DB manager bootstrap from `provision_user_role()`; provision only links confirmed users to active reps.
+  - Added `public.auth_events` (manager SELECT, service-role write only).
+- Edge Function: added `supabase/functions/manage-staff-auth/index.ts` — verifies caller JWT, requires `is_manager()`, scopes every target to `current_owner_id()`, supports `create_rep`, `reset_password`, `set_active` (admin ban/unban), logs to `auth_events`.
+- Frontend: username-only `Login.tsx` (no signup/forgot-password/recovery), shared `src/shared/lib/authValidation.ts` (+ 12 Vitest cases), hardened `useAuth.ts` (deferred boot, `getUser()` validation, background failure preserves role, unified `signOut`), `Sheet.tsx` uses `useAuth().signOut`, `ChangePasswordModal.tsx` uses the 8-char policy, `RepModal.tsx` provisions/resets/deactivates via the Edge Function. Removed `recoveryMode.ts` and the invite-link flow.
+- Types/docs: regenerated-shape updates for `reps.username`, `user_roles`, `auth_events`; KNOWN_ISSUES #6 marked resolved.
+- Verification Gate: `npm run typecheck` PASS; `npm run lint` PASS (pre-existing warnings only); `npm run build` PASS (pre-existing chunk-size warning only); `npm test` PASS (12 tests).
+- Follow-ups: apply `0058` to the remote project (rewrites existing auth emails — back up first), deploy `manage-staff-auth`, and seed/confirm the first manager username.
+
 ## 2026-12-08 - Screenshot/PDF marketplace order importer
 - Track: feature (checkpoint approved earlier in thread). Kept existing Excel/CSV importer and added a parallel screenshot/PDF batch importer for Cartona/MaxAB/other orders.
 - DB: no new migration (requested 0030 name conflicted with existing migration and schema was already applied by 0054/0055). Reused `product_external_aliases`, `source_app`/`external_order_id`, and existing save RPCs.

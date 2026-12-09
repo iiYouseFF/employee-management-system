@@ -103,6 +103,8 @@ Binds Supabase authentication users (`auth.users`) to application roles and tena
 - `user_id` (`uuid`, PK, FK `auth.users.id` ON DELETE CASCADE)
 - `role` (`text`, NOT NULL, CHECK: `'manager' | 'sales_rep'`)
 - `owner_id` (`uuid`, NOT NULL, FK `auth.users.id` ON DELETE CASCADE) — Tenant administrator ID.
+- `username` (`text`, UNIQUE) — Internal login username, kept in sync with `reps.username`.
+- `is_active` (`boolean`, NOT NULL, DEFAULT `true`) — Inactive roles are ignored by `current_role_name()`.
 - `created_at` (`timestamptz`, DEFAULT `now()`)
 
 #### 2. `reps`
@@ -111,7 +113,8 @@ Directory of sales representatives employed by a manager.
 - `owner_id` (`uuid`, NOT NULL, FK `auth.users.id` ON DELETE CASCADE)
 - `name` (`text`, NOT NULL)
 - `phone` (`text`)
-- `email` (`text`) — Used to automatically link with `auth.users` upon signup.
+- `email` (`text`) — Internal login email, always `<username>@elmasrya.internal`.
+- `username` (`text`, UNIQUE) — Internal login username (3–30 chars, `a-z0-9._-`).
 - `user_id` (`uuid`, UNIQUE, FK `auth.users.id` ON DELETE SET NULL)
 - `is_active` (`boolean`, DEFAULT `true`)
 - `created_at` (`timestamptz`, DEFAULT `now()`)
@@ -347,8 +350,8 @@ Immutable system audit record tracking data changes across all tables.
   Safely cancels an invoice, deletes line items, and inserts reverse stock adjustments to return goods to warehouse inventory.
 - **`receive_stock(...)` & `adjust_stock(...)` (`SECURITY DEFINER`):**
   Updates warehouse stock on incoming shipments (calculating new weighted average unit cost) or records physical stock audit adjustments.
-- **`get_email_by_phone(phone_input)` (`SECURITY DEFINER`):**
-  Resolves Egyptian phone numbers (+20) to internal Supabase Auth emails for password authentication.
+- **Username auth (no public signup):**
+  Login is internal-username only: the client normalizes `<username>` and signs in with the synthetic email `<username>@elmasrya.internal`. `get_email_by_phone()` was dropped in `0058` (it allowed anon phone→email enumeration). Managers create/reset/deactivate staff login accounts through the `manage-staff-auth` Edge Function, which verifies the caller JWT, requires `is_manager()`, scopes targets to `current_owner_id()`, and writes an audit row to `public.auth_events`.
 
 ---
 
@@ -357,9 +360,9 @@ Immutable system audit record tracking data changes across all tables.
 ```mermaid
 flowchart TD
     subgraph AuthModule ["1. Authentication & Tenancy"]
-        Login["Phone / Email Login"] --> PhoneLookup["get_email_by_phone() RPC"]
-        PhoneLookup --> GoTrue["Supabase Auth JWT Issued"]
-        GoTrue --> RoleCheck["RLS reads user_roles & reps"]
+        Login["Username / Password Login"] --> InternalEmail["normalizeUsername + @elmasrya.internal"]
+        InternalEmail --> GoTrue["Supabase Auth JWT Issued"]
+        GoTrue --> RoleCheck["current_role_name() reads user_roles & active reps"]
     end
 
     subgraph SalesCycle ["2. Sales & Inventory Depletion"]
@@ -395,12 +398,12 @@ flowchart TD
     end
 ```
 
-### 5.1 Authentication & Phone-First Login Workflow
-1. The user inputs their Egyptian phone number (e.g., `01012345678` or `+2010...`) and password.
-2. The client invokes `supabase.rpc('get_email_by_phone', { phone_input })`, resolving the internal email format `2010...@phone.app`.
+### 5.1 Authentication & Username-First Login Workflow
+1. The manager creates the rep profile plus a login account (username + temporary password ≥ 8 chars) in the reps tab; the `manage-staff-auth` Edge Function creates the `auth.users` row, links it to `reps.user_id`, and records an `auth_events` row.
+2. The user enters their username and password. The client trims/lowercases the username and signs in with `<username>@elmasrya.internal`; there is no public signup or self-service reset.
 3. Supabase Auth validates credentials and returns a cryptographically signed JWT.
-4. On initialization, `useAuth` queries `current_role_name()`, `current_owner_id()`, and `get_current_rep_id()`.
-5. If the user is unconfirmed or has no assigned role, access is immediately blocked.
+4. On initialization, `useAuth` validates the session with `auth.getUser()` and queries `current_role_name()`, which requires a confirmed email and an active role (`user_roles.is_active` or an active linked rep).
+5. Deactivated staff lose the role immediately (and the auth user is banned); unconfirmed or role-less users are blocked by `AuthNotice`.
 
 ### 5.2 Invoicing & Perpetual Inventory Depletion
 1. Manager enters an invoice with multiple products using `InvoiceLineEditor`.
@@ -785,7 +788,7 @@ The system has two types of users.
 
 ### Signing In
 1. Open the system in your browser at `http://localhost:5173` (or your deployment URL).
-2. Enter your registered phone number and password (phone-first login; an email alias also works).
+2. Enter your username and password (internal username login; there is no public signup).
 3. The system automatically verifies your role:
    - If the account belongs to a registered sales rep, Sales Rep mode is activated and a badge appears: `Sales Rep: [Name] (View Only)`.
    - If the account belongs to the owner, you enter in Manager mode with full permissions.
@@ -1063,15 +1066,15 @@ VITE_SUPABASE_ANON_KEY=<anon أو publishable key>
 
 **Authentication → Emails / SMTP**
 
-- الإعداد الافتراضي (Supabase SMTP) مخصّص للتجربة فقط: محدود المعدّل، وقد لا يصل للمستخدمين، وغير مناسب للإنتاج.
-- اضبط **Custom SMTP** (Resend / SendGrid / Amazon SES / Gmail SMTP…) قبل دعوة مندوبين حقيقيين.
-- تحقّق من قوالب Reset Password وConfirm Signup بعد تفعيل SMTP.
+- لا يوجد تسجيل ذاتي ولا استعادة كلمة مرور بالبريد في هذا النظام؛ المدير ينشئ الحسابات ويعيد تعيين كلمات المرور من شاشة المندوبين.
+- لذلك لا تحتاج إلى قوالب Reset Password / Confirm Signup للإنتاج، لكن أبقي **Custom SMTP** مضبوطاً إن أردت إرسال أي بريد إداري لاحقاً.
 
 **Authentication → Providers → Email**
 
-- إن كان التسجيل الذاتي غير مرغوب فيه، أوقف **Allow new users to sign up**. سير العمل الحالي: المدير يُنشئ المندوب في شاشة المندوبين أولاً، ثم يسجّل المندوب بنفس البريد.
+- أوقف **Allow new users to sign up** (لا يوجد تسجيل عام).
+- انشر Edge Function `manage-staff-auth` واضبط `SUPABASE_SERVICE_ROLE_KEY` في أسرار الدالة؛ فهي الوحيدة التي تنشئ/توقف حسابات الدخول.
 
-> ملاحظة مهمة: ربط الحساب بـ `reps` يتم عبر `provision_user_role` عند أول تأكيد للبريد. يجب أن يكون بريد المندوب محفوظاً في صف `reps` **قبل** أول تأكيد، وإلا لن يُربط الحساب تلقائياً.
+> ملاحظة: `provision_user_role` يربط فقط المستخدمين المؤكدين بصفوف `reps` النشطة والغير مرتبطة مسبقاً. إنشاء الحساب يتم من الدالة الإدارية ثم تُكتب `user_id`/`username`/`email` في صف `reps`.
 
 ---
 
@@ -1081,7 +1084,8 @@ VITE_SUPABASE_ANON_KEY=<anon أو publishable key>
 - [ ] تسجيل دخول المدير → كل التبويبات ظاهرة.
 - [ ] تسجيل دخول مندوب → بياناته فقط، بدون أزرار تعديل/حذف.
 - [ ] محاولة فتح تبويب الموردين/لوحة المؤشرات كمندوب → محجوب.
-- [ ] استعادة كلمة المرور تصل عبر البريد ومن نفس الدومين.
+- [ ] إعادة تعيين كلمة مرور مندوب من شاشة المندوبين تعمل، ويمكن للمندوب الدخول بالكلمة الجديدة.
+- [ ] إيقاف مندوب يمنع دخوله فوراً (الحساب محظور و`current_role_name()` يعيد فارغاً).
 - [ ] الطباعة (كشف الحساب / قائمة الأسعار) تعمل على A4 بالعربية والإنجليزية.
 
 ---

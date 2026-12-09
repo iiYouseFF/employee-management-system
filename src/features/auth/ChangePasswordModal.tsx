@@ -1,10 +1,87 @@
 import { useState } from 'react'
 import { supabase } from '@/shared/lib/supabase'
+import { validatePassword } from '@/shared/lib/authValidation'
 
 interface ChangePasswordModalProps {
   isOpen: boolean
   onClose: () => void
   onSuccess: (message: string) => void
+}
+
+function mapPasswordError(message: string): string {
+  const text = message.toLowerCase()
+
+  if (text.includes('should be different') || text.includes('same password')) {
+    return 'كلمة المرور الجديدة يجب أن تختلف عن الحالية'
+  }
+  if (text.includes('at least') || text.includes('too short') || text.includes('weak')) {
+    return 'كلمة المرور ضعيفة. استخدم 8 أحرف على الأقل.'
+  }
+  if (text.includes('failed to fetch') || text.includes('network')) {
+    return 'تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مرة أخرى.'
+  }
+
+  return 'تعذر تحديث كلمة المرور. حاول مرة أخرى.'
+}
+
+function PasswordField({
+  id,
+  label,
+  value,
+  onChange,
+  autoComplete,
+  disabled,
+}: {
+  id: string
+  label: string
+  value: string
+  onChange: (value: string) => void
+  autoComplete: string
+  disabled?: boolean
+}) {
+  const [visible, setVisible] = useState(false)
+
+  return (
+    <div>
+      <label htmlFor={id} className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wide">
+        {label}
+      </label>
+      <div className="relative">
+        <input
+          id={id}
+          type={visible ? 'text' : 'password'}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className="app-input text-start pe-10"
+          placeholder="••••••••"
+          dir="ltr"
+          autoComplete={autoComplete}
+          minLength={8}
+          disabled={disabled}
+          required
+        />
+        <button
+          type="button"
+          onClick={() => setVisible((current) => !current)}
+          tabIndex={-1}
+          className="absolute inset-y-0 end-0 pe-3 flex items-center text-slate-400 hover:text-slate-600 transition-colors"
+          aria-label={visible ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+          title={visible ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+        >
+          {visible ? (
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
+            </svg>
+          ) : (
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+            </svg>
+          )}
+        </button>
+      </div>
+    </div>
+  )
 }
 
 export default function ChangePasswordModal({
@@ -19,12 +96,20 @@ export default function ChangePasswordModal({
 
   if (!isOpen) return null
 
+  const resetFields = () => {
+    setNewPassword('')
+    setConfirmPassword('')
+    setError('')
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
 
-    if (newPassword.length < 6) {
-      setError('يجب أن تكون كلمة المرور 6 أحرف على الأقل')
+    try {
+      validatePassword(newPassword)
+    } catch (validationError) {
+      setError(validationError instanceof Error ? validationError.message : 'كلمة المرور غير صحيحة')
       return
     }
 
@@ -38,23 +123,21 @@ export default function ChangePasswordModal({
       password: newPassword,
     })
 
+    setLoading(false)
+
     if (updateError) {
-      setError(updateError.message)
-      setLoading(false)
-    } else {
-      setLoading(false)
-      setNewPassword('')
-      setConfirmPassword('')
-      onSuccess('تم تغيير كلمة المرور بنجاح')
-      onClose()
+      setError(mapPasswordError(updateError.message))
+      return
     }
+
+    resetFields()
+    onSuccess('تم تغيير كلمة المرور بنجاح')
+    onClose()
   }
 
   const handleClose = () => {
     if (loading) return
-    setError('')
-    setNewPassword('')
-    setConfirmPassword('')
+    resetFields()
     onClose()
   }
 
@@ -67,7 +150,7 @@ export default function ChangePasswordModal({
         <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-5">
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-primary-50 text-primary-700 flex items-center justify-center">
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -85,17 +168,18 @@ export default function ChangePasswordModal({
             type="button"
             onClick={handleClose}
             disabled={loading}
+            aria-label="إغلاق"
             className="text-slate-400 hover:text-slate-600 p-1 rounded-lg transition-colors"
           >
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
         </div>
 
         {error && (
-          <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
-            <svg className="w-4 h-4 shrink-0 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div role="alert" aria-live="polite" className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+            <svg className="w-4 h-4 shrink-0 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -108,43 +192,31 @@ export default function ChangePasswordModal({
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wide">
-              كلمة المرور الجديدة
-            </label>
-            <input
-              type="password"
-              value={newPassword}
-              onChange={(e) => {
-                setNewPassword(e.target.value)
-                setError('')
-              }}
-              className="app-input text-start"
-              placeholder="••••••••"
-              dir="ltr"
-              minLength={6}
-              required
-            />
-          </div>
+          <PasswordField
+            id="change-password-new"
+            label="كلمة المرور الجديدة"
+            value={newPassword}
+            onChange={(value) => {
+              setNewPassword(value)
+              setError('')
+            }}
+            autoComplete="new-password"
+            disabled={loading}
+          />
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5 uppercase tracking-wide">
-              تأكيد كلمة المرور الجديدة
-            </label>
-            <input
-              type="password"
-              value={confirmPassword}
-              onChange={(e) => {
-                setConfirmPassword(e.target.value)
-                setError('')
-              }}
-              className="app-input text-start"
-              placeholder="••••••••"
-              dir="ltr"
-              minLength={6}
-              required
-            />
-          </div>
+          <PasswordField
+            id="change-password-confirm"
+            label="تأكيد كلمة المرور الجديدة"
+            value={confirmPassword}
+            onChange={(value) => {
+              setConfirmPassword(value)
+              setError('')
+            }}
+            autoComplete="new-password"
+            disabled={loading}
+          />
+
+          <p className="text-[11px] text-slate-500">8 أحرف على الأقل.</p>
 
           <div className="pt-2 flex items-center gap-3">
             <button
@@ -154,7 +226,7 @@ export default function ChangePasswordModal({
             >
               {loading ? (
                 <span className="inline-flex items-center gap-2">
-                  <span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  <span className="h-4 w-4 border-2 border-white/30 border-t-white rounded-full animate-spin" aria-hidden="true" />
                   <span>جاري الحفظ...</span>
                 </span>
               ) : (

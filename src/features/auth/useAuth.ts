@@ -58,6 +58,13 @@ function clearState() {
   setState({ user: null, role: null, repProfile: null, loading: false })
 }
 
+/** True only for errors that prove the session is gone (not a network blip). */
+function isTerminalAuthError(error: { status?: number; name?: string } | null): boolean {
+  if (!error) return false
+  if (error.name === 'AuthSessionMissingError') return true
+  return error.status === 401 || error.status === 403
+}
+
 async function resolveProfile(currentUser: User | null, showLoading = true) {
   const token = ++resolution
 
@@ -76,21 +83,33 @@ async function resolveProfile(currentUser: User | null, showLoading = true) {
 
   let nextRole: AppRole | null = null
   let nextRepProfile: RepProfile | null = null
+  let transientFailure = false
 
   try {
-    const { data, error } = await supabase.rpc('current_role_name')
-    if (!error && (data === 'manager' || data === 'sales_rep')) {
+    const { data, error, status } = await supabase.rpc('current_role_name')
+
+    if (error) {
+      // The account was deactivated or the JWT expired: drop local state.
+      if (status === 401 || status === 403) {
+        if (token === resolution) clearState()
+        return
+      }
+      // Network / 5xx / timeout: keep the last known role and profile.
+      transientFailure = true
+    } else if (data === 'manager' || data === 'sales_rep') {
       nextRole = data
     }
 
-    if (nextRole === 'sales_rep') {
+    if (!transientFailure && nextRole === 'sales_rep') {
       const { data: rep, error: repError } = await supabase
         .from('reps')
         .select('id, name, email, phone, owner_id, permissions')
         .eq('user_id', currentUser.id)
         .maybeSingle()
 
-      if (!repError && rep) {
+      if (repError) {
+        transientFailure = true
+      } else if (rep) {
         nextRepProfile = {
           ...(rep as Omit<RepProfile, 'permissions'>),
           permissions: normalizeRepPermissions(rep.permissions),
@@ -98,11 +117,16 @@ async function resolveProfile(currentUser: User | null, showLoading = true) {
       }
     }
   } catch {
-    nextRole = null
-    nextRepProfile = null
+    transientFailure = true
   }
 
   if (token !== resolution) return
+
+  if (transientFailure) {
+    // Background refresh failures must not sign the user out or strip the role.
+    setState({ user: currentUser, loading: false })
+    return
+  }
 
   setState({
     user: currentUser,
@@ -112,12 +136,45 @@ async function resolveProfile(currentUser: User | null, showLoading = true) {
   })
 }
 
+/** Validate the stored session against the auth server on boot. */
+async function bootValidate(fallbackUser: User | null) {
+  try {
+    const { data, error } = await supabase.auth.getUser()
+
+    if (!error && data.user) {
+      await resolveProfile(data.user)
+      return
+    }
+
+    if (isTerminalAuthError(error)) {
+      clearState()
+      return
+    }
+  } catch {
+    // Timeout / offline: fall through to the cached session below.
+  }
+
+  if (fallbackUser) {
+    await resolveProfile(fallbackUser)
+  } else {
+    clearState()
+  }
+}
+
+function defer(fn: () => void) {
+  setTimeout(fn, 0)
+}
+
 function ensureStarted() {
   if (started) return
   started = true
 
+  // Defer the first resolution so the auth client can finish hydrating its
+  // session before we query the profile.
   void supabase.auth.getSession().then(({ data: { session } }) => {
-    void resolveProfile(session?.user ?? null)
+    defer(() => {
+      void bootValidate(session?.user ?? null)
+    })
   })
 
   supabase.auth.onAuthStateChange((event, session) => {
@@ -126,8 +183,10 @@ function ensureStarted() {
       clearState()
       return
     }
-    if (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'INITIAL_SESSION') {
-      void resolveProfile(session?.user ?? null)
+    if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+      defer(() => {
+        void resolveProfile(session?.user ?? null)
+      })
     }
   })
 
@@ -145,7 +204,17 @@ async function refreshProfile() {
 
 async function signOut() {
   clearState()
-  await supabase.auth.signOut()
+  try {
+    const { error } = await supabase.auth.signOut()
+    if (error) {
+      // Network failure: still clear the local session so the UI cannot hang.
+      await supabase.auth.signOut({ scope: 'local' })
+    }
+  } catch {
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined)
+  } finally {
+    clearState()
+  }
 }
 
 export function useAuth() {

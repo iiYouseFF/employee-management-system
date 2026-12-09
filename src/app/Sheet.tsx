@@ -2,7 +2,13 @@ import { Navigate } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { useAuth } from '@/features/auth/useAuth'
 import { useSettings } from '@/features/settings/useSettings'
-import { useReps, useDeleteRep, useAddRep, useUpdateRep } from '@/features/reps/useReps'
+import {
+  useReps,
+  useDeleteRep,
+  useAddRep,
+  useUpdateRep,
+  useStaffAuthActions,
+} from '@/features/reps/useReps'
 import CashTab from '@/features/sales/CashTab'
 import CreditTab from '@/features/sales/CreditTab'
 import CartonaTab from '@/features/sales/CartonaTab'
@@ -31,7 +37,7 @@ import Toast from '@/shared/ui/Toast'
 import ReportModal from '@/features/reporting/ReportModal'
 import DailyReportModal from '@/features/reporting/DailyReportModal'
 import HrPayrollTab from '@/features/hr/HrPayrollTab'
-import RepModal from '@/features/reps/RepModal'
+import RepModal, { type RepModalInitialValues } from '@/features/reps/RepModal'
 import ChangePasswordModal from '@/features/auth/ChangePasswordModal'
 import AppNavigation, { type NavGroup } from '@/app/AppNavigation'
 import MobileNavDrawer from '@/app/MobileNavDrawer'
@@ -39,8 +45,7 @@ import HeaderDropdown, { type HeaderDropdownItem } from '@/app/HeaderDropdown'
 import { useQuickAction } from '@/app/quickActionStore'
 import { useToast } from '@/shared/hooks/useToast'
 import { friendlyError } from '@/shared/lib/errors'
-import { supabase } from '@/shared/lib/supabase'
-import type { RepFormValues } from '@/features/reps/reps.types'
+import type { RepSubmitValues } from '@/features/reps/reps.types'
 import { canRepAccessTab, DEFAULT_REP_PERMISSIONS } from '@/features/reps/repPermissions'
 
 const REP_TABS = ['customers', 'cash', 'credit', 'cartona', 'overdue_invoices', 'payments', 'statement', 'returns', 'products']
@@ -51,13 +56,21 @@ const MANAGER_TABS = [
   'expenses', 'inventory', 'monthly', 'kpi', 'reps', 'hr_payroll', 'audit_logs',
 ]
 
-function AuthNotice({ title, message }: { title: string; message: string }) {
+function AuthNotice({
+  title,
+  message,
+  onSignOut,
+}: {
+  title: string
+  message: string
+  onSignOut: () => void
+}) {
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-page-bg px-6 text-center">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-lg">
         <h1 className="text-lg font-bold text-slate-900">{title}</h1>
         <p className="mt-2 text-sm text-slate-600 leading-6">{message}</p>
-        <button type="button" onClick={() => { void supabase.auth.signOut() }} className="mt-6 w-full rounded-xl bg-[var(--primary)] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--primary-2)]">
+        <button type="button" onClick={onSignOut} className="mt-6 w-full rounded-xl bg-[var(--primary)] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--primary-2)]">
           تسجيل الخروج
         </button>
       </div>
@@ -66,13 +79,14 @@ function AuthNotice({ title, message }: { title: string; message: string }) {
 }
 
 export default function Sheet() {
-  const { user, role, repProfile, isRep, isReadOnly, isManager, can, loading: authLoading } = useAuth()
+  const { user, role, repProfile, isRep, isReadOnly, isManager, can, signOut, loading: authLoading } = useAuth()
   const { data: settings, isLoading: settingsLoading } = useSettings()
   const { data: reps = [] } = useReps()
   const { data: unpaidInvoices = [] } = useUnpaidCreditInvoices()
   const addRep = useAddRep()
   const updateRep = useUpdateRep()
   const deleteRep = useDeleteRep()
+  const { createRepAuth, resetRepPassword, setRepActive } = useStaffAuthActions()
   const { toast, showToast } = useToast()
   const { pending, nonce, trigger, consume } = useQuickAction()
   const { unreadCount, criticalCount } = useNotifications()
@@ -99,7 +113,7 @@ export default function Sheet() {
   const [reportAction, setReportAction] = useState<'print' | 'csv' | null>(null)
   const [dailyReportOpen, setDailyReportOpen] = useState(false)
   const [repModalOpen, setRepModalOpen] = useState(false)
-  const [editingRep, setEditingRep] = useState<(RepFormValues & { id?: string }) | null>(null)
+  const [editingRep, setEditingRep] = useState<RepModalInitialValues | null>(null)
   const [changePasswordOpen, setChangePasswordOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
 
@@ -157,15 +171,15 @@ export default function Sheet() {
   if (!user) return <Navigate to="/login" replace />
 
   if (!role) {
-    return <AuthNotice title="لا تملك صلاحية الوصول" message="هذا الحساب غير مرتبط بدور صلاحية (مدير أو مندوب). يرجى التواصل مع المدير لتفعيل حسابك." />
+    return <AuthNotice title="لا تملك صلاحية الوصول" message="هذا الحساب غير مرتبط بدور صلاحية (مدير أو مندوب). يرجى التواصل مع المدير لتفعيل حسابك." onSignOut={() => { void signOut() }} />
   }
 
   if (isRep && !repProfile) {
-    return <AuthNotice title="الحساب غير مرتبط بمندوب" message="تم تسجيل الدخول بنجاح لكن لم يتم ربط حسابك ببيانات مندوب. يرجى التواصل مع المدير." />
+    return <AuthNotice title="الحساب غير مرتبط بمندوب" message="تم تسجيل الدخول بنجاح لكن لم يتم ربط حسابك ببيانات مندوب. يرجى التواصل مع المدير." onSignOut={() => { void signOut() }} />
   }
 
   if (isRep && allowedTabs.length === 0) {
-    return <AuthNotice title="لا تملك صلاحية عرض" message="لم يمنحك المدير صلاحية عرض أي قسم. يرجى التواصل مع المدير لتفعيل الصلاحيات." />
+    return <AuthNotice title="لا تملك صلاحية عرض" message="لم يمنحك المدير صلاحية عرض أي قسم. يرجى التواصل مع المدير لتفعيل الصلاحيات." onSignOut={() => { void signOut() }} />
   }
 
   const defaultTabNames: Record<string, string> = {
@@ -257,12 +271,65 @@ export default function Sheet() {
     })(),
   ]
 
-  const handleSaveRep = async (values: RepFormValues) => {
+  const handleSaveRep = async (values: RepSubmitValues) => {
     try {
-      if (editingRep?.id) { await updateRep.mutateAsync({ id: editingRep.id, ...values }); showToast('تم تحديث بيانات المندوب بنجاح') }
-      else { await addRep.mutateAsync(values); showToast('تمت إضافة المندوب بنجاح') }
+      const wasEditing = Boolean(editingRep?.id)
+      const wasLinked = Boolean(editingRep?.is_linked)
+      // Linked reps get their active flag from set_active so the auth ban and
+      // the reps row change together.
+      const profileValues = wasLinked ? { ...values, is_active: undefined } : values
+      const saved = wasEditing
+        ? await updateRep.mutateAsync({ id: editingRep!.id!, ...profileValues })
+        : await addRep.mutateAsync(values)
+
+      // If provisioning fails, remember the created row so a retry updates it
+      // instead of inserting a duplicate rep.
+      if (!wasEditing && saved) {
+        setEditingRep({
+          id: saved.id,
+          name: saved.name,
+          username: values.username ?? null,
+          phone: saved.phone,
+          notes: saved.notes,
+          monthly_target: saved.monthly_target,
+          is_active: saved.is_active,
+          is_linked: false,
+          user_id: saved.user_id,
+        })
+      }
+
+      // A linked rep's status must also ban/unban the auth user.
+      if (
+        wasEditing &&
+        wasLinked &&
+        editingRep?.id &&
+        (values.is_active ?? true) !== (editingRep.is_active ?? true)
+      ) {
+        await setRepActive({ repId: editingRep.id, active: values.is_active ?? true })
+      }
+
+      // Provision the login account only for reps that are not linked yet.
+      if (!wasLinked && saved?.id && values.username && values.password) {
+        await createRepAuth({
+          repId: saved.id,
+          username: values.username,
+          password: values.password,
+        })
+      }
+
+      showToast(wasEditing ? 'تم تحديث بيانات المندوب بنجاح' : 'تمت إضافة المندوب وحساب الدخول بنجاح')
       setEditingRep(null)
-    } catch (error) { throw new Error(friendlyError(error, 'تعذر حفظ بيانات المندوب، حاول مرة أخرى')) }
+    } catch (error) {
+      throw new Error(friendlyError(error, 'تعذر حفظ بيانات المندوب، حاول مرة أخرى'))
+    }
+  }
+
+  const handleResetRepPassword = async (targetUserId: string, newPassword: string) => {
+    try {
+      await resetRepPassword({ targetUserId, newPassword })
+    } catch (error) {
+      throw new Error(friendlyError(error, 'تعذر إعادة تعيين كلمة المرور، حاول مرة أخرى'))
+    }
   }
   const handleDeleteRep = async (rep: { id: string; name: string }) => {
     if (reps.length <= 1) { showToast('لا يمكن حذف آخر مندوب متبقٍ'); return }
@@ -296,7 +363,7 @@ export default function Sheet() {
         onPrint={() => setReportAction('print')}
         onExportCsv={() => setReportAction('csv')}
         onChangePassword={() => setChangePasswordOpen(true)}
-        onSignOut={() => { void supabase.auth.signOut() }}
+        onSignOut={() => { void signOut() }}
       />
       <header
         className="sticky top-0 z-40 border-b border-[#122e49] text-white shadow-header"
@@ -401,7 +468,7 @@ export default function Sheet() {
                     id: 'sign-out',
                     label: 'تسجيل الخروج',
                     danger: true,
-                    onClick: () => { void supabase.auth.signOut() },
+                    onClick: () => { void signOut() },
                     icon: <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" /></svg>,
                   },
                 ]}
@@ -463,7 +530,7 @@ export default function Sheet() {
               canExportPrint={canExportPrint}
             />
           )}
-          {activeTab === 'reps' && isManager && <RepsTab onAdd={() => { setEditingRep(null); setRepModalOpen(true) }} onEdit={(rep) => { setEditingRep(rep); setRepModalOpen(true) }} onDelete={handleDeleteRep} showToast={showToast} />}
+          {activeTab === 'reps' && isManager && <RepsTab onAdd={() => { setEditingRep(null); setRepModalOpen(true) }} onEdit={(rep) => { setEditingRep(rep); setRepModalOpen(true) }} onDelete={handleDeleteRep} />}
           {activeTab === 'hr_payroll' && isManager && <HrPayrollTab showToast={showToast} />}
           {activeTab === 'products' && <ProductsTab isReadOnly={isReadOnly} />}
           {activeTab === 'kpi' && isManager && <ManagerDashboardTab />}
@@ -480,7 +547,18 @@ export default function Sheet() {
           canExportPrint={canExportPrint}
         />
       )}
-      {repModalOpen && <RepModal initialValues={editingRep} onClose={() => { setRepModalOpen(false); setEditingRep(null) }} onSubmit={handleSaveRep} />}
+      {repModalOpen && (
+        <RepModal
+          key={editingRep?.id ?? 'new-rep'}
+          initialValues={editingRep}
+          onClose={() => {
+            setRepModalOpen(false)
+            setEditingRep(null)
+          }}
+          onSubmit={handleSaveRep}
+          onResetPassword={handleResetRepPassword}
+        />
+      )}
       {reportAction && <ReportModal defaultTab={activeTab} defaultRepFilter={effectiveRepFilter} defaultAction={reportAction} showToast={showToast} onClose={() => setReportAction(null)} />}
       {dailyReportOpen && <DailyReportModal onClose={() => setDailyReportOpen(false)} showToast={showToast} />}
       <ChangePasswordModal isOpen={changePasswordOpen} onClose={() => setChangePasswordOpen(false)} onSuccess={(msg) => showToast(msg)} />

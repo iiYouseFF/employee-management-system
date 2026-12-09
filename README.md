@@ -71,11 +71,9 @@ Two roles are stored and verified in Supabase:
 
 ### 🔑 Authentication & Password Management
 
-- **Phone-first login:** users sign in with their Egyptian mobile number (+20 prefix). The backend resolves the number to an internal email via the `get_email_by_phone` RPC and delegates to Supabase `signInWithPassword`.
-- **Sign-up:** creates a Supabase Auth account using the phone number as the internal email identifier.
-- **Forgot password:** a "نسيت كلمة المرور؟" link on the login form sends a reset link to the email registered for that phone number via `supabase.auth.resetPasswordForEmail`.
-- **Password recovery:** when a user arrives via a reset link, the app detects the `PASSWORD_RECOVERY` auth event (or the `#type=recovery` URL hash) and enters recovery mode — a form with new-password and confirm-password fields that calls `supabase.auth.updateUser({ password })`.
-- **Change password (logged-in):** a "تغيير كلمة المرور" button in the app header opens a modal for logged-in users to set a new password with confirmation, without needing to log out.
+- **Username-only login:** there is no public signup. Managers create staff accounts in the reps tab (username + temporary password ≥ 8 characters); the client normalizes the username and signs in with the synthetic email `<username>@elmasrya.internal`. The `manage-staff-auth` Edge Function (manager-only, service role) creates, resets, and activates/deactivates accounts and writes an audit trail to `auth_events`.
+- **Password reset:** self-service email reset is disabled. A manager resets a rep's password from the rep modal; the rep changes it afterwards via **تغيير كلمة المرور**.
+- **Change password (logged-in):** a "تغيير كلمة المرور" button in the app header opens a modal for logged-in users to set a new password (min 8 characters) with confirmation, without needing to log out.
 
 ---
 
@@ -146,7 +144,7 @@ Two roles are stored and verified in Supabase:
 
 ### 🏢 Sales Rep Management (إدارة المناديب)
 
-- Manage the full list of reps (name, phone, Supabase Auth email link).
+- Manage the full list of reps (name, phone, login username, active status).
 - Add, edit, and delete reps (with guard: at least one rep must remain).
 - Link rep records to Supabase Auth accounts so they can log in.
 - Manager-only tab.
@@ -345,7 +343,7 @@ src/
     AppNavigation.tsx            # Role-filtered navigation
     ErrorBoundary.tsx
   features/                      # One folder per business capability
-    auth/                        # Login, useAuth, ChangePasswordModal, recoveryMode
+    auth/                        # Login, useAuth, ChangePasswordModal
     sales/                       # CashTab, CreditTab, ReturnsTab, invoice editor,
                                  # bulk matrix, marketplace import (MarketplaceImportModal,
                                  # marketplaceImport), useInvoices, useSalesReturns
@@ -422,7 +420,8 @@ Slash commands (`.opencode/commands/`): `/track`, `/feature`, `/fix`,
 | Object | Type | Purpose |
 |---|---|---|
 | `is_manager()` | Function | Security-definer helper used in RLS policies |
-| `get_email_by_phone(p_phone)` | RPC | Resolves a phone number to an internal email for phone-first login |
+| `current_role_name()` | Function | Resolves the caller's active role (manager or active linked rep) |
+| `auth_events` | Table | Manager-readable audit trail of staff credential actions |
 | `customer_statement(id, from, to)` | Function | Running-balance ledger for a customer over a date range |
 | `supplier_statement(id, from, to)` | Function | Running-balance ledger for a supplier over a date range |
 | `kpi_summary(from, to)` | Function | Income, outcome, cash/credit breakdown, DSO, collection rate |
@@ -448,7 +447,7 @@ Accounting sign conventions and KPI formulas are documented in [`docs/accounting
 | Manager KPI dashboard | ✅ | ❌ |
 | Reps management tab | ✅ | ❌ |
 | Change own password | ✅ | ✅ |
-| Reset forgotten password via email link | ✅ | ✅ |
+| Reset a rep password (manager-initiated) | ✅ | ❌ |
 | WhatsApp PDF sharing | ✅ | ✅ |
 
 > Role checks run inside Postgres (RLS policies and security-definer functions). A sales rep cannot bypass these checks by calling the Supabase API directly — they will receive zero rows or a `forbidden` exception.
@@ -457,8 +456,8 @@ Accounting sign conventions and KPI formulas are documented in [`docs/accounting
 
 ## Usage
 
-1. **Sign in** on the login page with your Egyptian mobile number and password.
-2. **Forgot your password?** Click "نسيت كلمة المرور؟", enter your phone number, and check the email linked to your account for a reset link.
+1. **Sign in** with the username and password your manager created for you.
+2. **Forgot your password?** Ask your manager to reset it from the reps tab, then change it via "تغيير كلمة المرور".
 3. **Managers:** set up reps and customers, then record invoices, payments, purchases, and expenses using the tab bar.
 4. **Sales reps:** browse your own customers, invoices, and payments, and print or share the product price list.
 5. Use the **Statement** tab for cumulative customer ledgers and the **Supplier** details view for payables.

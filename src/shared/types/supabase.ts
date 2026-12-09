@@ -14,6 +14,36 @@ export type Database = {
   }
   public: {
     Tables: {
+      auth_events: {
+        Row: {
+          actor_id: string | null
+          created_at: string
+          event_type: string
+          id: string
+          metadata: Json
+          owner_id: string | null
+          user_id: string | null
+        }
+        Insert: {
+          actor_id?: string | null
+          created_at?: string
+          event_type: string
+          id?: string
+          metadata?: Json
+          owner_id?: string | null
+          user_id?: string | null
+        }
+        Update: {
+          actor_id?: string | null
+          created_at?: string
+          event_type?: string
+          id?: string
+          metadata?: Json
+          owner_id?: string | null
+          user_id?: string | null
+        }
+        Relationships: []
+      }
       app_settings: {
         Row: {
           allow_negative_stock: boolean
@@ -858,6 +888,7 @@ export type Database = {
           permissions: Json
           phone: string | null
           user_id: string | null
+          username: string | null
         }
         Insert: {
           created_at?: string
@@ -871,6 +902,7 @@ export type Database = {
           permissions?: Json
           phone?: string | null
           user_id?: string | null
+          username?: string | null
         }
         Update: {
           created_at?: string
@@ -884,6 +916,7 @@ export type Database = {
           permissions?: Json
           phone?: string | null
           user_id?: string | null
+          username?: string | null
         }
         Relationships: []
       }
@@ -1374,21 +1407,27 @@ export type Database = {
       user_roles: {
         Row: {
           created_at: string
+          is_active: boolean
           owner_id: string
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
+          username: string | null
         }
         Insert: {
           created_at?: string
+          is_active?: boolean
           owner_id: string
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
+          username?: string | null
         }
         Update: {
           created_at?: string
+          is_active?: boolean
           owner_id?: string
           role?: Database["public"]["Enums"]["app_role"]
           user_id?: string
+          username?: string | null
         }
         Relationships: []
       }
@@ -1555,7 +1594,6 @@ export type Database = {
       delete_supplier_return: { Args: { p_id: string }; Returns: undefined }
       get_current_rep_id: { Args: never; Returns: string }
       get_current_rep_owner_id: { Args: never; Returns: string }
-      get_email_by_phone: { Args: { p_phone: string }; Returns: Json }
       get_manager_id: { Args: never; Returns: string }
       get_operational_alerts: {
         Args: never

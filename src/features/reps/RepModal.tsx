@@ -1,53 +1,114 @@
 import { useState } from 'react'
 import Modal from '@/shared/ui/Modal'
-import type { RepFormValues } from '@/features/reps/reps.types'
+import { normalizeUsername, validatePassword } from '@/shared/lib/authValidation'
+import type { RepSubmitValues } from '@/features/reps/reps.types'
 
-interface RepModalProps {
-  initialValues?: (RepFormValues & { id?: string }) | null
-  onClose: () => void
-  onSubmit: (values: RepFormValues) => Promise<void>
+export interface RepModalInitialValues {
+  id?: string
+  name: string
+  email?: string | null
+  username?: string | null
+  phone?: string | null
+  notes?: string | null
+  monthly_target?: number | null
+  is_active?: boolean
+  is_linked?: boolean
+  user_id?: string | null
 }
 
-export default function RepModal({ initialValues, onClose, onSubmit }: RepModalProps) {
+interface RepModalProps {
+  initialValues?: RepModalInitialValues | null
+  onClose: () => void
+  onSubmit: (values: RepSubmitValues) => Promise<void>
+  onResetPassword?: (targetUserId: string, newPassword: string) => Promise<void>
+}
+
+function PasswordInput({
+  id,
+  value,
+  onChange,
+  autoComplete,
+  placeholder,
+  disabled,
+}: {
+  id: string
+  value: string
+  onChange: (value: string) => void
+  autoComplete: string
+  placeholder?: string
+  disabled?: boolean
+}) {
+  const [visible, setVisible] = useState(false)
+
+  return (
+    <div className="relative">
+      <input
+        id={id}
+        type={visible ? 'text' : 'password'}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder ?? '••••••••'}
+        dir="ltr"
+        autoComplete={autoComplete}
+        disabled={disabled}
+        className="app-input text-start pe-10 font-mono"
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((current) => !current)}
+        tabIndex={-1}
+        className="absolute inset-y-0 end-0 pe-3 flex items-center text-slate-400 hover:text-slate-600 transition-colors"
+        aria-label={visible ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+        title={visible ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+      >
+        {visible ? (
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l18 18" />
+          </svg>
+        ) : (
+          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+          </svg>
+        )}
+      </button>
+    </div>
+  )
+}
+
+export default function RepModal({
+  initialValues,
+  onClose,
+  onSubmit,
+  onResetPassword,
+}: RepModalProps) {
   const [name, setName] = useState(initialValues?.name || '')
-  const [email, setEmail] = useState(initialValues?.email || '')
   const [phone, setPhone] = useState(initialValues?.phone || '')
   const [target, setTarget] = useState(
     initialValues?.monthly_target != null ? String(initialValues.monthly_target) : ''
   )
   const [notes, setNotes] = useState(initialValues?.notes || '')
   const [isActive, setIsActive] = useState(initialValues?.is_active ?? true)
+  const [username, setUsername] = useState(initialValues?.username || '')
+  const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [copied, setCopied] = useState(false)
+
+  const [resetPassword, setResetPassword] = useState('')
+  const [resetConfirm, setResetConfirm] = useState('')
+  const [resetError, setResetError] = useState('')
+  const [resetMessage, setResetMessage] = useState('')
+  const [resetLoading, setResetLoading] = useState(false)
 
   const isEditing = Boolean(initialValues?.id)
-  const appUrl = window.location.origin
-
-  const handleCopyLink = () => {
-    navigator.clipboard.writeText(appUrl)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
-
-  const handleSendMail = () => {
-    if (!email.trim()) return
-    const subject = encodeURIComponent('دعوة للانضمام إلى نظام المبيعات كمندوب')
-    const body = encodeURIComponent(
-      `مرحباً ${name || 'المندوب'},\n\nتمت إضافتك كمندوب في نظام المبيعات.\nيمكنك الدخول والتسجيل عبر الرابط التالي بنفس بريدك الإلكتروني:\n${appUrl}/login\n\nستتمكن من الاطلاع على بياناتك حسب الصلاحيات التي يحددها المدير.`
-    )
-    window.open(`mailto:${email.trim()}?subject=${subject}&body=${body}`, '_blank')
-  }
+  const isLinked = Boolean(initialValues?.is_linked)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    setError('')
+
     if (!name.trim()) {
       setError('يرجى إدخال اسم المندوب')
-      return
-    }
-
-    if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('يرجى إدخال بريد إلكتروني صحيح')
       return
     }
 
@@ -56,16 +117,46 @@ export default function RepModal({ initialValues, onClose, onSubmit }: RepModalP
       return
     }
 
+    let normalizedUsername: string | null = null
+    if (!isLinked) {
+      const typedUsername = username.trim().toLowerCase()
+      const initialUsername = (initialValues?.username || '').trim().toLowerCase()
+      const usernameChanged = typedUsername !== initialUsername
+      // New reps always provision. When editing, only touch auth when the
+      // manager actually supplies a password or changes the username.
+      const shouldProvision = !isEditing || usernameChanged || Boolean(password)
+
+      if (!isEditing && !typedUsername) {
+        setError('أدخل اسم مستخدم وكلمة مرور مؤقتة لإنشاء حساب دخول للمندوب')
+        return
+      }
+
+      if (shouldProvision) {
+        try {
+          normalizedUsername = normalizeUsername(username)
+        } catch (validationError) {
+          setError(validationError instanceof Error ? validationError.message : 'اسم المستخدم غير صحيح')
+          return
+        }
+
+        try {
+          validatePassword(password)
+        } catch (validationError) {
+          setError(validationError instanceof Error ? validationError.message : 'كلمة المرور غير صحيحة')
+          return
+        }
+      }
+    }
+
     setLoading(true)
-    setError('')
     try {
       await onSubmit({
         name: name.trim(),
-        email: email.trim().toLowerCase() || null,
         phone: phone.trim() || null,
         notes: notes.trim() || null,
         monthly_target: target.trim() ? Number(target) : 0,
         is_active: isActive,
+        ...(normalizedUsername ? { username: normalizedUsername, password } : {}),
       })
       onClose()
     } catch (err: unknown) {
@@ -75,63 +166,144 @@ export default function RepModal({ initialValues, onClose, onSubmit }: RepModalP
     }
   }
 
+  const handleResetPassword = async () => {
+    if (!onResetPassword || !initialValues?.user_id) return
+
+    setResetError('')
+    setResetMessage('')
+
+    try {
+      validatePassword(resetPassword)
+    } catch (validationError) {
+      setResetError(validationError instanceof Error ? validationError.message : 'كلمة المرور غير صحيحة')
+      return
+    }
+
+    if (resetPassword !== resetConfirm) {
+      setResetError('كلمتا المرور غير متطابقتين')
+      return
+    }
+
+    setResetLoading(true)
+    try {
+      await onResetPassword(initialValues.user_id, resetPassword)
+      setResetPassword('')
+      setResetConfirm('')
+      setResetMessage('تم إعادة تعيين كلمة المرور بنجاح')
+    } catch (err: unknown) {
+      setResetError(err instanceof Error ? err.message : 'تعذر إعادة تعيين كلمة المرور')
+    } finally {
+      setResetLoading(false)
+    }
+  }
+
   return (
     <Modal
-      title={isEditing ? 'تعديل بيانات المندوب' : 'إضافة مندوب جديد ودعوته للنظام'}
+      title={isEditing ? 'تعديل بيانات المندوب' : 'إضافة مندوب جديد وحساب دخول'}
       onClose={onClose}
     >
       <form onSubmit={handleSubmit} className="space-y-4 text-sm" dir="rtl">
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+          <label htmlFor="rep-name" className="block text-xs font-bold text-slate-700 mb-1.5">
             اسم المندوب <span className="text-rose-500">*</span>
           </label>
           <input
+            id="rep-name"
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="مثال: أحمد محمود"
             className="app-input"
+            autoComplete="off"
             required
           />
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+          <label htmlFor="rep-phone" className="block text-xs font-bold text-slate-700 mb-1.5">
             رقم الهاتف <span className="text-slate-400 font-normal">(اختياري)</span>
           </label>
           <input
+            id="rep-phone"
             type="tel"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
             placeholder="010xxxxxxxx"
             dir="ltr"
+            autoComplete="off"
             className="app-input font-mono"
           />
         </div>
 
-        <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1.5">
-            البريد الإلكتروني للربط والدخول <span className="text-slate-400 font-normal">(اختياري)</span>
-          </label>
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="rep@example.com"
-            dir="ltr"
-            className="app-input font-mono"
-          />
-          <p className="text-[11px] text-slate-500 mt-1">
-            عند تسجيل المندوب بهذا البريد سيتمكن من الوصول لبياناته حسب الصلاحيات المحددة من زر «الصلاحيات».
-          </p>
-        </div>
+        {isLinked ? (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-emerald-900">حساب الدخول</span>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                مرتبط
+              </span>
+            </div>
+            <div className="text-sm font-mono text-emerald-900" dir="ltr">
+              {initialValues?.username || '—'}
+            </div>
+            <p className="text-[11px] text-emerald-800/80 leading-relaxed">
+              اسم المستخدم ثابت. يمكنك إعادة تعيين كلمة المرور من القسم أدناه.
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-4 space-y-4">
+            <div>
+              <label htmlFor="rep-username" className="block text-xs font-bold text-slate-700 mb-1.5">
+                اسم المستخدم {!isEditing && <span className="text-rose-500">*</span>}
+              </label>
+              <input
+                id="rep-username"
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="ahmed.saleh"
+                dir="ltr"
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                className="app-input font-mono text-start"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                من 3 إلى 30 حرفاً: حروف إنجليزية صغيرة أو أرقام أو . _ - فقط.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="rep-password" className="block text-xs font-bold text-slate-700 mb-1.5">
+                كلمة المرور المؤقتة {!isEditing && <span className="text-rose-500">*</span>}
+              </label>
+              <PasswordInput
+                id="rep-password"
+                value={password}
+                onChange={setPassword}
+                autoComplete="new-password"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                8 أحرف على الأقل. سلّمها للمندوب ليغيّرها بعد أول دخول.
+              </p>
+            </div>
+
+            {isEditing && (
+              <p className="text-[11px] text-blue-800/80 leading-relaxed">
+                اترك اسم المستخدم وكلمة المرور فارغين لتحديث البيانات فقط دون إنشاء حساب دخول.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1.5">
+            <label htmlFor="rep-target" className="block text-xs font-bold text-slate-700 mb-1.5">
               الهدف الشهري <span className="text-slate-400 font-normal">(اختياري)</span>
             </label>
             <input
+              id="rep-target"
               type="number"
               min="0"
               step="0.01"
@@ -147,6 +319,7 @@ export default function RepModal({ initialValues, onClose, onSubmit }: RepModalP
             <button
               type="button"
               onClick={() => setIsActive((v) => !v)}
+              aria-pressed={isActive}
               className={`app-input flex items-center justify-between text-start ${
                 isActive ? 'text-emerald-700' : 'text-slate-500'
               }`}
@@ -165,16 +338,17 @@ export default function RepModal({ initialValues, onClose, onSubmit }: RepModalP
               </span>
             </button>
             <p className="text-[11px] text-slate-500 mt-1">
-              المندوب الموقوف يبقى ظاهراً في التقارير لكن لا يُفترض تعيين عملاء جدد له.
+              المندوب الموقوف يفقد صلاحية الدخول ولا يُفترض تعيين عملاء جدد له.
             </p>
           </div>
         </div>
 
         <div>
-          <label className="block text-xs font-bold text-slate-700 mb-1.5">
+          <label htmlFor="rep-notes" className="block text-xs font-bold text-slate-700 mb-1.5">
             ملاحظات <span className="text-slate-400 font-normal">(اختياري)</span>
           </label>
           <textarea
+            id="rep-notes"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             rows={3}
@@ -183,35 +357,64 @@ export default function RepModal({ initialValues, onClose, onSubmit }: RepModalP
           />
         </div>
 
-        {email.trim() && (
-          <div className="bg-gradient-to-r from-blue-50 to-indigo-50/50 border border-blue-200/80 rounded-2xl p-4 text-xs space-y-2.5">
-            <div className="text-blue-900 font-bold flex items-center justify-between">
-              <span>خيارات إرسال الدعوة للمندوب:</span>
-              <button
-                type="button"
-                onClick={handleCopyLink}
-                className="text-primary-700 hover:text-primary-900 font-bold hover:underline"
-              >
-                {copied ? 'تم نسخ رابط التطبيق' : 'نسخ رابط التطبيق'}
-              </button>
+        {isLinked && onResetPassword && initialValues?.user_id && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 space-y-3">
+            <div>
+              <h3 className="text-xs font-bold text-amber-900">إعادة تعيين كلمة المرور</h3>
+              <p className="text-[11px] text-amber-800/80 mt-0.5 leading-relaxed">
+                عيّن كلمة مرور مؤقتة جديدة وسلّمها للمندوب. لا يمكنه استعادتها بنفسه.
+              </p>
             </div>
-            <p className="text-blue-800/90 leading-relaxed">
-              يمكنك إرسال رسالة بريد مباشر للمندوب برابط التطبيق ({appUrl}) ليسجل حساباً بكلمة مرور خاصة به فوراً بدون الحاجة لتأكيد البريد.
-            </p>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="rep-reset-password" className="block text-[11px] font-bold text-slate-700 mb-1">
+                  كلمة المرور الجديدة
+                </label>
+                <PasswordInput
+                  id="rep-reset-password"
+                  value={resetPassword}
+                  onChange={setResetPassword}
+                  autoComplete="new-password"
+                />
+              </div>
+              <div>
+                <label htmlFor="rep-reset-confirm" className="block text-[11px] font-bold text-slate-700 mb-1">
+                  تأكيد كلمة المرور
+                </label>
+                <PasswordInput
+                  id="rep-reset-confirm"
+                  value={resetConfirm}
+                  onChange={setResetConfirm}
+                  autoComplete="new-password"
+                />
+              </div>
+            </div>
+
+            {resetError && (
+              <p role="alert" className="text-[11px] font-semibold text-rose-700">{resetError}</p>
+            )}
+            {resetMessage && (
+              <p role="status" className="text-[11px] font-semibold text-emerald-700">{resetMessage}</p>
+            )}
+
             <button
               type="button"
-              onClick={handleSendMail}
-              className="app-btn app-btn-info py-2 text-xs font-bold shadow-sm flex items-center justify-center gap-1.5"
+              onClick={() => { void handleResetPassword() }}
+              disabled={resetLoading || !resetPassword || !resetConfirm}
+              className="app-btn app-btn-info w-full py-2 text-xs font-bold disabled:opacity-50"
             >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
-              <span>فتح تطبيق البريد وإرسال الدعوة</span>
+              {resetLoading ? 'جاري إعادة التعيين...' : 'إعادة تعيين كلمة المرور'}
             </button>
           </div>
         )}
 
         {error && (
-          <div className="bg-rose-50 text-rose-700 p-3 rounded-xl border border-rose-200 text-xs font-medium flex items-center gap-2">
-            <svg className="w-4 h-4 shrink-0 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
+          <div
+            role="alert"
+            className="bg-rose-50 text-rose-700 p-3 rounded-xl border border-rose-200 text-xs font-medium flex items-center gap-2"
+          >
+            <svg className="w-4 h-4 shrink-0 text-rose-600" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" /></svg>
             <span>{error}</span>
           </div>
         )}
