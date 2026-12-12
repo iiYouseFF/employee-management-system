@@ -67,7 +67,7 @@ applied migration).
    `docs/KNOWN_ISSUES.md`. Confirm which remote versions are applied before
    assuming a number is free.
 2. **Plan (checkpoint ✋)** — next sequential file `supabase/migrations/NNNN_*.sql`
-   (currently `0022` is next), what it changes, rollback notes. Wait for approval.
+   (currently `0063` is next), what it changes, rollback notes. Wait for approval.
 3. **Rules (non-negotiable)** —
    - **Additive and idempotent** (`if not exists`, `create or replace`). Never
      edit or drop an applied migration; never rewrite existing data.
@@ -131,6 +131,6 @@ reported and accepted by the user) and the final report is delivered.
 - Stack: React 19 + TypeScript 7 + Vite 8 + Supabase + Tailwind 3 + React Query + Recharts.
 - Layout: `src/app/`, `src/features/*`, `src/shared/{ui,hooks,lib,types}`, `src/styles/`; `@/` → `src/`.
 - UI language: Arabic, RTL, `ar-EG` number/date formatting (no i18n layer yet).
-- Migrations: `supabase/migrations/` 0001–0021 applied; **never edit applied files**.
+- Migrations: `supabase/migrations/` 0001–0062 applied; **never edit applied files**.
 - Open defects live in `docs/KNOWN_ISSUES.md`; accounting sign conventions in `docs/accounting-model.md`.
 - TS `strict` is currently OFF — do not turn it on inside another track; that is its own `refactor` task.

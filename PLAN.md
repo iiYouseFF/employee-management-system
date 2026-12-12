@@ -606,3 +606,81 @@ without double-importing the same order.
       is green and manual code/RPC checks above were completed.
 - [ ] Manual sample-file verification (25 orders, remap one product, re-upload)
 
+---
+
+# Six-stage marketplace delivery lifecycle + rep custody ledger
+
+## Goal
+Replace the single-step "import → invoice" flow for Cartona/MaxAB orders with a strict
+six-stage pipeline — تجهيز → تحميل السيارة → تسليم → نتيجة → عهدة → ترحيل — where stock
+leaves the warehouse only when the truck loads, unsold units return automatically, driver
+cash lands in a rep custody ledger, and invoices are created only by the accountant posting
+step.
+
+## Scope
+- Migration `supabase/migrations/0059_six_stage_delivery_custody_lifecycle.sql` (applied to
+  `pswyzpadnicjwdqgwwtd`): `marketplace_orders`, `marketplace_order_lines`,
+  `rep_custody_entries`; `route_dispatch`/`route_return` stock movement types; four
+  `SECURITY DEFINER` RPCs.
+- Migration `0060_six_stage_lifecycle_delivered_totals.sql` (applied, reviewer follow-up):
+  ordered totals are preserved at outcome — the delivered net/prorated discount live in
+  `delivered_total_amount`/`delivered_discount_amount` and are what gets invoiced at
+  posting; the custody handover amount is always `driver_cash_amount` from the database,
+  never a client-passed value.
+- Migration `0061_six_stage_lifecycle_stock_aggregation.sql` (applied, reviewer follow-up):
+  stock dispatch/return movements are aggregated per product, so an order carrying the
+  same product on two lines (piece + package) deducts and returns the summed base qty.
+- Migration `0062_six_stage_lifecycle_rpc_hardening.sql` (applied, final reviewer follow-up):
+  route returns store avg cost (no valuation inflation), dispatch price is per-base and
+  availability is ATP-based, all bulk RPCs enforce distinct-count guards, the outcome
+  branch rejects retry-with-lines, and cash posting always attributes the order's rep.
+- `src/shared/types/supabase.ts`: the three tables plus the four RPC signatures.
+- `src/features/sales/useOrderLifecycle.ts` (hooks/constants), `OrderLifecycleBoardTab.tsx`
+  (six stage tabs with live counts), `DeliveryOutcomeModal.tsx` (per-line delivered qty +
+  payment split), `loadingSheetPrint.ts` (`إذن تحميل السيارة`).
+- `MarketplaceImportModal.tsx` now saves orders at `stage='preparing'`;
+  `useImportedExternalOrderKeys` also reads `marketplace_orders` for duplicate detection.
+- `src/app/Sheet.tsx`: manager-only `order_lifecycle` tab in the sales cluster.
+
+## Decisions
+- The lifecycle is server-enforced: every transition is an RPC that re-checks tenant, role and
+  current stage; the UI can only call them.
+- Stock: `start_orders_delivery` writes one negative `route_dispatch` movement per product
+  in **base units** (`qty × conversion_factor`, summed across lines of the same product);
+  the outcome step reconciles the cumulative `route_return` movements against the summed
+  undelivered base qty, so re-editing an outcome never double-counts.
+- `record_delivery_outcome_to_custody` is transition-aware: in `delivery` it saves the
+  quantities and prorates the order discount onto the delivered gross; in `outcome` it writes
+  the `cash_collected` custody entry and moves to `in_custody`.
+- Payment split at outcome is `driver_cash + app_settled ≤ net`; the remainder is customer
+  credit, and cash orders must settle in full.
+- `accountant_post_custody_orders` creates exactly one invoice per order — a single
+  `credit_invoices` row (`paid` = driver cash + app settled, remainder on credit) or a single
+  `cash_invoices` row — and writes a `deposit` custody entry that clears the driver cash
+  before setting `stage='posted'`. No extra stock movement is written at posting.
+- The lifecycle board is manager-only (not added to `REP_TABS`); assigned reps keep their
+  existing invoice/customer views.
+- Zero `ml-*`/`mr-*`/`left-*`/`right-*`; Arabic RTL logical utilities only, money through
+  `formatMoney`/`numeric(14,2)`.
+
+## Acceptance criteria
+- [x] Migration applied; tables, RLS policies, movement types and the four RPCs verified live
+- [x] Importer saves `preparing` orders with lines, discount, due date and notes; duplicates blocked
+- [x] Six stage tabs with live counts, search, manager rep filter, desktop table + mobile cards
+- [x] Loading sheet prints `إذن تحميل السيارة` for the selected orders in one job
+- [x] Outcome editor validates quantities/payment split and shows the derived credit
+- [x] Custody balances per rep are shown on the `in_custody` stage
+- [x] Posting creates the invoice(s) and clears the custody entry
+- [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
+- [x] Reviewer round 1 FAIL → fixed by `0060` (delivered totals preserved, DB-authoritative
+      custody amount, staged tab role guard, due-date/down-payment on type flip)
+- [x] Reviewer round 2 FAIL → fixed (per-row loading-sheet print no longer uses stale
+      selection, `0061` per-product stock aggregation, importer cache invalidation +
+      duplicate-key gate, cash-order down payment carried as app-settled, paged custody
+      balances, handover error surfacing, deferred alias learning, raw qty typing)
+- [x] Final reviewer: PASS WITH NOTES (no blockers) → scoped majors/minors fixed in `0062`
+      + frontend (live duplicate derivation + pre-post refetch, handover stage advance only
+      on full success, start-delivery bulk confirm, per-line piastre rounding mirroring the
+      RPC, signed custody adjustments, cancel disabled while saving); global avg-cost
+      redefinition and KPI route-COGS logged in `docs/KNOWN_ISSUES.md` as the next migration
+- [ ] Authenticated RTL/LTR 375px/1440px manual QA (no credentials supplied)
