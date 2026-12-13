@@ -623,185 +623,6 @@ export type Database = {
           },
         ]
       }
-      marketplace_order_lines: {
-        Row: {
-          conversion_factor: number
-          created_at: string
-          delivered_qty: number
-          delivered_total: number | null
-          id: string
-          line_total: number | null
-          ordered_qty: number
-          order_id: string
-          owner_id: string
-          product_id: string
-          sold_unit_type: string
-          unit_label: string | null
-          unit_price: number
-        }
-        Insert: {
-          conversion_factor?: number
-          created_at?: string
-          delivered_qty?: number
-          delivered_total?: never
-          id?: string
-          line_total?: never
-          order_id: string
-          ordered_qty: number
-          owner_id: string
-          product_id: string
-          sold_unit_type?: string
-          unit_label?: string | null
-          unit_price: number
-        }
-        Update: {
-          conversion_factor?: number
-          created_at?: string
-          delivered_qty?: number
-          delivered_total?: never
-          id?: string
-          line_total?: never
-          order_id?: string
-          ordered_qty?: number
-          owner_id?: string
-          product_id?: string
-          sold_unit_type?: string
-          unit_label?: string | null
-          unit_price?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "marketplace_order_lines_order_id_fkey"
-            columns: ["order_id"]
-            isOneToOne: false
-            referencedRelation: "marketplace_orders"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "marketplace_order_lines_product_id_fkey"
-            columns: ["product_id"]
-            isOneToOne: false
-            referencedRelation: "products"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      marketplace_orders: {
-        Row: {
-          app_settled_amount: number
-          assigned_at: string | null
-          created_at: string
-          created_by: string | null
-          credit_amount: number
-          custody_at: string | null
-          customer_id: string | null
-          delivered_discount_amount: number
-          delivered_total_amount: number
-          discount_amount: number
-          driver_cash_amount: number
-          due_date: string | null
-          external_order_id: string
-          id: string
-          invoice_type: string
-          notes: string
-          order_date: string
-          outcome_at: string | null
-          owner_id: string
-          posted_at: string | null
-          rep_id: string | null
-          shipped_at: string | null
-          source_app: string
-          stage: string
-          total_amount: number
-          updated_at: string
-        }
-        Insert: {
-          app_settled_amount?: number
-          assigned_at?: string | null
-          created_at?: string
-          created_by?: string | null
-          credit_amount?: number
-          custody_at?: string | null
-          customer_id?: string | null
-          delivered_discount_amount?: number
-          delivered_total_amount?: number
-          discount_amount?: number
-          driver_cash_amount?: number
-          due_date?: string | null
-          external_order_id: string
-          id?: string
-          invoice_type?: string
-          notes?: string
-          order_date?: string
-          outcome_at?: string | null
-          owner_id: string
-          posted_at?: string | null
-          rep_id?: string | null
-          shipped_at?: string | null
-          source_app: string
-          stage?: string
-          total_amount?: number
-          updated_at?: string
-        }
-        Update: {
-          app_settled_amount?: number
-          assigned_at?: string | null
-          created_at?: string
-          created_by?: string | null
-          credit_amount?: number
-          custody_at?: string | null
-          customer_id?: string | null
-          delivered_discount_amount?: number
-          delivered_total_amount?: number
-          discount_amount?: number
-          driver_cash_amount?: number
-          due_date?: string | null
-          external_order_id?: string
-          id?: string
-          invoice_type?: string
-          notes?: string
-          order_date?: string
-          outcome_at?: string | null
-          owner_id?: string
-          posted_at?: string | null
-          rep_id?: string | null
-          shipped_at?: string | null
-          source_app?: string
-          stage?: string
-          total_amount?: number
-          updated_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "marketplace_orders_customer_id_fkey"
-            columns: ["customer_id"]
-            isOneToOne: false
-            referencedRelation: "customers"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "marketplace_orders_customer_id_fkey"
-            columns: ["customer_id"]
-            isOneToOne: false
-            referencedRelation: "v_customer_live_balances"
-            referencedColumns: ["customer_id"]
-          },
-          {
-            foreignKeyName: "marketplace_orders_customer_id_fkey"
-            columns: ["customer_id"]
-            isOneToOne: false
-            referencedRelation: "v_customer_statement"
-            referencedColumns: ["customer_id"]
-          },
-          {
-            foreignKeyName: "marketplace_orders_rep_id_fkey"
-            columns: ["rep_id"]
-            isOneToOne: false
-            referencedRelation: "reps"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       notifications: {
         Row: {
           category: string
@@ -1050,60 +871,6 @@ export type Database = {
             columns: ["product_id"]
             isOneToOne: false
             referencedRelation: "products"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      rep_custody_entries: {
-        Row: {
-          amount: number
-          created_at: string
-          created_by: string | null
-          entry_date: string
-          entry_type: string
-          id: string
-          notes: string
-          order_id: string | null
-          owner_id: string
-          rep_id: string
-        }
-        Insert: {
-          amount: number
-          created_at?: string
-          created_by?: string | null
-          entry_date?: string
-          entry_type: string
-          id?: string
-          notes?: string
-          order_id?: string | null
-          owner_id: string
-          rep_id: string
-        }
-        Update: {
-          amount?: number
-          created_at?: string
-          created_by?: string | null
-          entry_date?: string
-          entry_type?: string
-          id?: string
-          notes?: string
-          order_id?: string | null
-          owner_id?: string
-          rep_id?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "rep_custody_entries_order_id_fkey"
-            columns: ["order_id"]
-            isOneToOne: false
-            referencedRelation: "marketplace_orders"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "rep_custody_entries_rep_id_fkey"
-            columns: ["rep_id"]
-            isOneToOne: false
-            referencedRelation: "reps"
             referencedColumns: ["id"]
           },
         ]
@@ -1787,17 +1554,9 @@ export type Database = {
       }
     }
     Functions: {
-      accountant_post_custody_orders: {
-        Args: { p_order_ids: string[] }
-        Returns: number
-      }
       adjust_stock: {
         Args: { p_notes?: string; p_product_id: string; p_qty_delta: number }
         Returns: string
-      }
-      assign_orders_to_loading: {
-        Args: { p_order_ids: string[]; p_rep_id?: string }
-        Returns: number
       }
       cashflow_series: {
         Args: { p_from?: string; p_to?: string }
@@ -2029,15 +1788,6 @@ export type Database = {
             }
             Returns: string
           }
-      record_delivery_outcome_to_custody: {
-        Args: {
-          p_app_settled?: number
-          p_driver_cash?: number
-          p_lines?: Json
-          p_order_id: string
-        }
-        Returns: string
-      }
       rep_can_read_invoice: {
         Args: { p_invoice_id: string; p_invoice_type: string }
         Returns: boolean
@@ -2115,10 +1865,6 @@ export type Database = {
       save_supplier_return: {
         Args: { p_lines: Json; p_return: Json }
         Returns: string
-      }
-      start_orders_delivery: {
-        Args: { p_order_ids: string[] }
-        Returns: number
       }
       stock_alerts_summary: { Args: never; Returns: Json }
       stock_movement_history: {

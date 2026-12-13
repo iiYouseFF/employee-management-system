@@ -18,10 +18,6 @@ export interface ColumnMapping {
   quantity?: string
   unitPrice?: string
   date?: string
-  notes?: string
-  dueDate?: string
-  downPayment?: string
-  discountAmount?: string
 }
 
 export interface ParsedLine {
@@ -32,8 +28,6 @@ export interface ParsedLine {
   soldUnitType: SoldUnitType
 }
 
-export type PaymentHint = 'cash' | 'credit' | 'unknown'
-
 export interface ParsedOrder {
   externalOrderId: string
   customerName: string
@@ -41,18 +35,6 @@ export interface ParsedOrder {
   address: string
   date: string
   lines: ParsedLine[]
-  /** Header discount amount from source file (0 when absent). */
-  discountAmount?: number
-  /** Customer balance from source file when provided. */
-  customerBalance?: number
-  /** Detected payment/invoice type hint (cash/credit/unknown). */
-  paymentHint?: PaymentHint
-  /** Free-form notes/comments from the source file. */
-  notes?: string
-  /** Due/installment date from the source file (ISO YYYY-MM-DD when parseable). */
-  dueDate?: string
-  /** Down payment / installment amount paid upfront (credit invoices). */
-  downPayment?: number
 }
 
 export interface ParseResult {
@@ -80,10 +62,6 @@ const HEADER_CANDIDATES: Record<keyof ColumnMapping, string[]> = {
   quantity: ['الكمية', 'كمية', 'العدد', 'quantity', 'qty', 'count', 'ordered qty'],
   unitPrice: ['سعر الوحدة', 'سعر الوحده', 'السعر', 'سعر', 'unit price', 'unitprice', 'price', 'unit cost'],
   date: ['التاريخ', 'تاريخ', 'order date', 'invoice date', 'date', 'day'],
-  notes: ['ملاحظات', 'ملاحظة', 'ملاحظه', 'تعليق', 'البيان', 'بيان', 'notes', 'note', 'comment', 'comments', 'remark', 'remarks', 'description'],
-  dueDate: ['تاريخ الاستحقاق', 'تاريخ القسط', 'موعد السداد', 'موعد الاستحقاق', 'due date', 'due_date', 'installment date', 'payment due'],
-  downPayment: ['دفعة مقدمة', 'الدفعة المقدمة', 'مقدم', 'دفعة اولى', 'دفعة أولى', 'down payment', 'down_payment', 'advance', 'advance payment', 'deposit'],
-  discountAmount: ['قيمة الخصم', 'قيمه الخصم', 'الخصم', 'خصم', 'discount', 'discount amount'],
 }
 
 const normalizeHeader = (value: string) => normalizeSearchText(value).replace(/\s+/g, ' ').trim()
@@ -318,42 +296,6 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
   const address = meta['عنوان الفرع'] || meta['العنوان'] || meta['address'] || ''
   const date = meta['يوم التوصيل المقترح من التاجر'] || meta['انشا في'] || meta['تاريخ'] || meta['date'] || ''
 
-  // Optional header fields: discount and customer balance (shown in the review UI).
-  const discountRaw =
-    meta['قيمه الخصم'] || meta['الخصم'] || meta['قيمه خصم'] || meta['discount'] || meta['discount amount'] || ''
-  const balanceRaw =
-    meta['رصيد العميل'] || meta['الرصيد'] || meta['رصيد سابق'] || meta['المديونيه'] ||
-    meta['customer balance'] || meta['balance'] || meta['outstanding'] || ''
-  const notesRaw =
-    meta['ملاحظات'] || meta['ملاحظة'] || meta['ملاحظه'] || meta['تعليق'] || meta['البيان'] || meta['بيان'] ||
-    meta['notes'] || meta['note'] || meta['comment'] || meta['remarks'] || meta['description'] || ''
-  const dueDateRaw =
-    meta['تاريخ الاستحقاق'] || meta['تاريخ القسط'] || meta['موعد السداد'] || meta['موعد الاستحقاق'] ||
-    meta['due date'] || meta['installment date'] || meta['payment due'] || ''
-  const downPaymentRaw =
-    meta['دفعة مقدمة'] || meta['الدفعة المقدمة'] || meta['مقدم'] || meta['دفعة اولى'] || meta['دفعة أولى'] ||
-    meta['down payment'] || meta['advance'] || meta['deposit'] || ''
-
-  // Payment method lives in the "مدفوعات الطلبيه" section between metadata and details.
-  let paymentHint: PaymentHint | '' = ''
-  for (let i = 0; i < detailsHeaderIndex; i++) {
-    const cells = rowCells(matrix[i])
-    const sectionName = normalizeCellText(cells.find((c) => c !== '') || '')
-    if (sectionName !== 'مدفوعات الطلبيه' && sectionName !== 'order payments') continue
-    const headerRow = rowCells(matrix[i + 1] || [])
-    const valueRow = rowCells(matrix[i + 2] || [])
-    const methodIndex = headerRow.findIndex((h) => {
-      const n = normalizeCellText(h)
-      return n === 'طريقه الدفع' || n === 'payment method'
-    })
-    const methodValue = normalizeCellText(methodIndex >= 0 ? valueRow[methodIndex] ?? '' : valueRow[0] ?? '')
-    if (methodValue) {
-      if (methodValue.includes('نقد') || methodValue.includes('cash') || methodValue.includes('paid')) paymentHint = 'cash'
-      else if (methodValue.includes('اجل') || methodValue.includes('credit') || methodValue.includes('deferred')) paymentHint = 'credit'
-    }
-    break
-  }
-
   const rows: RawRow[] = []
   for (let i = detailsHeaderIndex + 1; i < matrix.length; i++) {
     const cells = rowCells(matrix[i])
@@ -371,12 +313,6 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
     rec['__phone'] = phone
     rec['__address'] = address
     rec['__date'] = date
-    if (discountRaw) rec['__discount_amount'] = discountRaw
-    if (balanceRaw) rec['__customer_balance'] = balanceRaw
-    if (paymentHint) rec['__payment_hint'] = paymentHint
-    if (notesRaw) rec['__notes'] = notesRaw
-    if (dueDateRaw) rec['__due_date'] = dueDateRaw
-    if (downPaymentRaw) rec['__down_payment'] = downPaymentRaw
     const unitVal = String(rec['الوحدة'] ?? '').trim()
     if (unitVal) rec['__unit_hint'] = unitVal
     rows.push(rec)
@@ -402,61 +338,6 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
   }
 
   return { headers: ['__order_id', '__customer_name', '__phone', '__address', '__date', ...headers.filter(Boolean)], rows, mapping }
-}
-
-/** Attach discount / balance / payment hints / notes / installments from plain CSV headers (non-Cartona files). */
-export function attachHeaderMetadata(orders: ParsedOrder[], rows: RawRow[], mapping: ColumnMapping): void {
-  if (orders.length === 0 || rows.length === 0) return
-  const headers = Object.keys(rows[0])
-  const findHeader = (candidates: string[]) =>
-    headers.find((h) => {
-      const n = normalizeCellText(h)
-      return candidates.some((c) => n === c || n.includes(c))
-    })
-  const discountHeader = mapping.discountAmount || findHeader(['قيمه الخصم', 'الخصم', 'خصم', 'discount amount', 'discount'])
-  const balanceHeader = findHeader(['رصيد العميل', 'الرصيد', 'رصيد سابق', 'المديونيه', 'customer balance', 'balance', 'outstanding'])
-  const paymentHeader = findHeader(['طريقه الدفع', 'نوع الدفع', 'payment method', 'payment type'])
-  const notesHeader = mapping.notes || findHeader(['ملاحظات', 'ملاحظة', 'ملاحظه', 'تعليق', 'البيان', 'بيان', 'notes', 'note', 'comment', 'comments', 'remark', 'remarks', 'description'])
-  const dueDateHeader = mapping.dueDate || findHeader(['تاريخ الاستحقاق', 'تاريخ القسط', 'موعد السداد', 'موعد الاستحقاق', 'due date', 'installment date', 'payment due'])
-  const downPaymentHeader = mapping.downPayment || findHeader(['دفعة مقدمة', 'الدفعة المقدمة', 'مقدم', 'دفعة اولى', 'دفعة أولى', 'down payment', 'advance', 'advance payment', 'deposit'])
-
-  const byId = new Map(orders.map((o) => [o.externalOrderId, o]))
-  for (const row of rows) {
-    const orderId = cell(row, mapping.orderId)
-    const order = orderId ? byId.get(orderId) : undefined
-    if (!order) continue
-    if (discountHeader && !(Number(order.discountAmount) > 0)) {
-      const discount = toNumber(cell(row, discountHeader))
-      if (discount > 0) order.discountAmount = discount
-    }
-    if (balanceHeader && order.customerBalance === undefined) {
-      const raw = cell(row, balanceHeader)
-      if (raw !== '') {
-        const balance = toNumber(raw)
-        if (Number.isFinite(balance)) order.customerBalance = balance
-      }
-    }
-    if (paymentHeader && (!order.paymentHint || order.paymentHint === 'unknown')) {
-      const value = normalizeCellText(cell(row, paymentHeader))
-      if (value.includes('نقد') || value.includes('cash')) order.paymentHint = 'cash'
-      else if (value.includes('اجل') || value.includes('credit') || value.includes('deferred')) order.paymentHint = 'credit'
-    }
-    if (notesHeader && !order.notes) {
-      const note = cell(row, notesHeader).trim()
-      if (note) order.notes = note
-    }
-    if (dueDateHeader && !order.dueDate) {
-      const raw = cell(row, dueDateHeader)
-      if (raw) {
-        const looksLikeDate = /(d{1,4}[-/]d{1,2}[-/]d{1,4})/.test(String(raw)) || /^d{5}$/.test(String(raw).trim())
-        if (looksLikeDate) order.dueDate = normalizeDate(raw)
-      }
-    }
-    if (downPaymentHeader && !(Number(order.downPayment) > 0)) {
-      const dp = toNumber(cell(row, downPaymentHeader))
-      if (dp > 0) order.downPayment = dp
-    }
-  }
 }
 
 export async function parseMarketplaceFile(file: File): Promise<ParseResult> {
@@ -489,7 +370,6 @@ export async function parseMarketplaceFile(file: File): Promise<ParseResult> {
   const fallbackPrefix = `XLS-${hashString(`${file.name}:${file.size}:${JSON.stringify(rows[0])}`)}`
   const orders = buildOrders(rows, mapping, fallbackPrefix)
   if (orders.length === 0) throw new Error('تعذر قراءة الطلبات من الملف. تأكد من الأعمدة أو استخدم استيراد بالصورة/PDF.')
-  attachHeaderMetadata(orders, rows, mapping)
   return { orders, rows, headers, mapping, needsManualMapping, fallbackPrefix }
 }
 
@@ -533,12 +413,6 @@ export function buildOrders(
     if (existing) {
       existing.lines.push(line)
     } else {
-      const notes = cell(row, mapping.notes)
-      const dueDateRaw = cell(row, mapping.dueDate)
-      const downPaymentRaw = cell(row, mapping.downPayment)
-      const discountFromCol = toNumber(cell(row, mapping.discountAmount))
-      const downPayment = toNumber(downPaymentRaw)
-      const looksLikeDate = /(d{1,4}[-/]d{1,2}[-/]d{1,4})/.test(dueDateRaw) || /^d{5}$/.test(dueDateRaw.trim())
       grouped.set(externalOrderId, {
         externalOrderId,
         customerName,
@@ -546,46 +420,7 @@ export function buildOrders(
         address,
         date,
         lines: [line],
-        ...(notes ? { notes } : {}),
-        ...(looksLikeDate ? { dueDate: normalizeDate(dueDateRaw) } : {}),
-        ...(downPayment > 0 ? { downPayment } : {}),
-        ...(discountFromCol > 0 ? { discountAmount: discountFromCol } : {}),
       })
-    }
-  })
-
-  // Attach header metadata (discount/balance/payment hint/notes/installments) when present on any row.
-  const byId = new Map<string, ParsedOrder>()
-  for (const o of grouped.values()) byId.set(o.externalOrderId, o)
-  rows.forEach((row) => {
-    const externalOrderId = cell(row, mapping.orderId)
-    if (!externalOrderId) return
-    const o = byId.get(externalOrderId)
-    if (!o) return
-    const discountRaw = (row as RawRow)['__discount_amount']
-    const balanceRaw = (row as RawRow)['__customer_balance']
-    const hintRaw = (row as RawRow)['__payment_hint']
-    const notesRaw = (row as RawRow)['__notes']
-    const dueDateRaw = (row as RawRow)['__due_date']
-    const downPaymentRaw = (row as RawRow)['__down_payment']
-    const discount = toNumber(String(discountRaw ?? ''))
-    if (discount > 0 && !(Number(o.discountAmount) > 0)) o.discountAmount = discount
-    if (balanceRaw !== undefined && balanceRaw !== '' && o.customerBalance === undefined) {
-      const bal = toNumber(String(balanceRaw))
-      if (Number.isFinite(bal)) o.customerBalance = bal
-    }
-    if ((hintRaw === 'cash' || hintRaw === 'credit') && (!o.paymentHint || o.paymentHint === 'unknown')) {
-      o.paymentHint = hintRaw
-    }
-    if (notesRaw && !o.notes) o.notes = String(notesRaw).trim()
-    if (dueDateRaw && !o.dueDate) {
-      const raw = String(dueDateRaw)
-      const looksLikeDate = /(d{1,4}[-/]d{1,2}[-/]d{1,4})/.test(raw) || /^d{5}$/.test(raw.trim())
-      if (looksLikeDate) o.dueDate = normalizeDate(raw)
-    }
-    if (downPaymentRaw !== undefined && downPaymentRaw !== '' && !(Number(o.downPayment) > 0)) {
-      const dp = toNumber(String(downPaymentRaw))
-      if (dp > 0) o.downPayment = dp
     }
   })
 
@@ -692,23 +527,6 @@ export interface AliasUpsert {
   normalized_external_name: string
   product_id: string
   sold_unit_type: SoldUnitType
-}
-
-
-/** Pick default rep for imports: prefers كرتونة/Cartona by name, else first rep. */
-export function pickDefaultRepId(
-  reps: readonly { id: string; name: string }[],
-  preferredNames: string[] = ['كرتونة', 'كرتونه', 'cartona']
-): string {
-  const norm = (v: string) => normalizeSearchText(v)
-  for (const wanted of preferredNames.map(norm)) {
-    const found = reps.find((r) => {
-      const n = norm(r.name)
-      return n === wanted || n.includes(wanted) || wanted.includes(n)
-    })
-    if (found) return found.id
-  }
-  return reps[0]?.id || ''
 }
 
 export function buildAliasUpsert(
