@@ -1,4 +1,4 @@
-import { formatNumber } from '@/shared/lib/format'
+import { formatNumber, fromPiastres, toPiastres } from '@/shared/lib/format'
 import { buildUnifiedReportTemplate } from '@/features/reporting/pdfGenerators'
 import { printHtml, type PaperSize } from '@/shared/lib/pdfShare'
 
@@ -364,8 +364,10 @@ export interface EmployeeProfileReportInput {
   employeeName: string
   jobTitle: string
   department?: string | null
+  employmentType?: string | null
   phone?: string | null
   nationalId?: string | null
+  address?: string | null
   hireDate?: string | null
   baseSalary: number
   paymentMethod?: string | null
@@ -381,11 +383,31 @@ export interface EmployeeProfileReportInput {
     paymentMethod: string
     presentDays: number
     absentDays: number
+    lateDays?: number
     sahraCount: number
+    baseSalary: number
+    overtimeTotal?: number
     bonusesTotal: number
     deductionsTotal: number
     loanDeduction: number
     netPaid: number
+    notes?: string | null
+  }>
+  loans: Array<{
+    loanDate: string
+    totalAmount: number
+    monthlyInstallment: number
+    paidAmount: number
+    remainingAmount: number
+    status: string
+    notes?: string | null
+  }>
+  adjustments: Array<{
+    txDate: string
+    kind: 'bonus' | 'deduction' | 'overtime' | 'loan_repayment'
+    kindLabel: string
+    amount: number
+    reason?: string | null
   }>
   absences: Array<{
     date: string
@@ -398,37 +420,83 @@ export interface EmployeeProfileReportInput {
 
 export function buildEmployeeProfileReportHtml(input: EmployeeProfileReportInput): string {
   const dir = input.dir ?? 'rtl'
+  const sumPiastres = <T,>(items: T[], get: (item: T) => number) =>
+    fromPiastres(items.reduce((s, item) => s + toPiastres(get(item)), 0))
+
+  const hasOvertimePayout = input.payouts.some((p) => Number(p.overtimeTotal || 0) > 0)
+  const payoutTotals = {
+    baseSalary: sumPiastres(input.payouts, (p) => p.baseSalary),
+    overtimeTotal: sumPiastres(input.payouts, (p) => p.overtimeTotal || 0),
+    bonusesTotal: sumPiastres(input.payouts, (p) => p.bonusesTotal),
+    deductionsTotal: sumPiastres(input.payouts, (p) => p.deductionsTotal),
+    loanDeduction: sumPiastres(input.payouts, (p) => p.loanDeduction),
+    netPaid: sumPiastres(input.payouts, (p) => p.netPaid),
+  }
+
+  const loanTotals = {
+    totalAmount: sumPiastres(input.loans, (l) => l.totalAmount),
+    paidAmount: sumPiastres(input.loans, (l) => l.paidAmount),
+    remainingAmount: sumPiastres(input.loans, (l) => l.remainingAmount),
+  }
+
+  const adjTotals = {
+    bonuses: sumPiastres(
+      input.adjustments.filter((a) => a.kind === 'bonus'),
+      (a) => a.amount
+    ),
+    deductions: sumPiastres(
+      input.adjustments.filter((a) => a.kind === 'deduction'),
+      (a) => a.amount
+    ),
+    loanRepayments: sumPiastres(
+      input.adjustments.filter((a) => a.kind === 'loan_repayment'),
+      (a) => a.amount
+    ),
+    overtime: sumPiastres(
+      input.adjustments.filter((a) => a.kind === 'overtime'),
+      (a) => a.amount
+    ),
+  }
+
+  const payoutColCount = hasOvertimePayout ? 11 : 10
+
   const bodyHtml = `
     <style>${DOCUMENT_CSS}</style>
     <section class="pdf-section">
-      <h3 class="pdf-section-title">بيانات الموظف وملخص الأداء</h3>
+      <h3 class="pdf-section-title">بيانات الموظف وملخص الأداء والمالية</h3>
       <div class="pdf-table-wrap">
         <table class="pdf-table">
           <tbody>
             <tr><th>الوظيفة</th><td>${esc(input.jobTitle)}</td><th>القسم</th><td>${esc(input.department || '—')}</td></tr>
+            <tr><th>نوع العمل</th><td>${esc(input.employmentType || '—')}</td><th>طريقة الصرف</th><td>${esc(input.paymentMethod || 'نقدي')}</td></tr>
             <tr><th>الهاتف</th><td class="num">${esc(input.phone || '—')}</td><th>الرقم القومي</th><td class="num">${esc(input.nationalId || '—')}</td></tr>
-            <tr><th>تاريخ التعيين</th><td class="num">${esc(input.hireDate || '—')}</td><th>الراتب الأساسي</th><td class="num">${esc(money(input.baseSalary))}</td></tr>
-            <tr><th>حضور</th><td class="num">${esc(formatNumber(input.presentDays))}</td><th>غياب</th><td class="num">${esc(formatNumber(input.absentDays))}</td></tr>
-            <tr><th>تأخير</th><td class="num">${esc(formatNumber(input.lateDays))}</td><th>سهرات</th><td class="num">${esc(formatNumber(input.sahraCount))} سهرة</td></tr>
-            <tr><th>إجمالي الرواتب المصروفة</th><td class="num">${esc(money(input.totalPaidAllTime))}</td><th>رصيد السُلف المتبقي</th><td class="num">${esc(money(input.activeLoanBalance))}</td></tr>
+            <tr><th>تاريخ التعيين</th><td class="num">${esc(input.hireDate || '—')}</td><th>العنوان</th><td>${esc(input.address || '—')}</td></tr>
+            <tr><th>الراتب الأساسي</th><td class="num">${esc(money(input.baseSalary))}</td><th>إجمالي الرواتب المصروفة</th><td class="num">${esc(money(input.totalPaidAllTime))}</td></tr>
+            <tr><th>حضور / غياب / تأخير</th><td class="num">${esc(formatNumber(input.presentDays))} / ${esc(formatNumber(input.absentDays))} / ${esc(formatNumber(input.lateDays))}</td><th>عدد السهرات</th><td class="num">${esc(formatNumber(input.sahraCount))} سهرة</td></tr>
+            <tr><th>إجمالي السُلف المنصرفة</th><td class="num">${esc(money(loanTotals.totalAmount))}</td><th>رصيد السُلف المتبقي</th><td class="num">${esc(money(input.activeLoanBalance))}</td></tr>
+            <tr><th>إجمالي المكافآت</th><td class="num">${esc(money(adjTotals.bonuses))}</td><th>إجمالي الخصومات</th><td class="num">${esc(money(adjTotals.deductions))}</td></tr>
           </tbody>
         </table>
       </div>
     </section>
+
     <section class="pdf-section" style="margin-top: 14px;">
-      <h3 class="pdf-section-title">سجل صرف الرواتب</h3>
+      <h3 class="pdf-section-title">تفاصيل صرف الرواتب (${esc(formatNumber(input.payouts.length))})</h3>
       <div class="pdf-table-wrap">
-        <table class="pdf-table wide-table">
+        <table class="pdf-table wide-table payroll-table">
           <thead>
             <tr>
               <th>الشهر</th>
               <th>تاريخ الصرف</th>
               <th>الطريقة</th>
-              <th class="num">حضور/غياب/سهرات</th>
+              <th class="num">ح/غ/سهرة</th>
+              <th class="num">الأساسي</th>
+              ${hasOvertimePayout ? '<th class="num">إضافي سابق</th>' : ''}
               <th class="num">مكافآت</th>
               <th class="num">خصومات</th>
               <th class="num">قسط سُلفة</th>
-              <th class="num">الصافي</th>
+              <th class="num">الصافي المصروف</th>
+              <th>ملاحظات</th>
             </tr>
           </thead>
           <tbody>
@@ -442,21 +510,138 @@ export function buildEmployeeProfileReportHtml(input: EmployeeProfileReportInput
                     <td class="num">${esc(p.paymentDate)}</td>
                     <td>${esc(p.paymentMethod)}</td>
                     <td class="num">${esc(formatNumber(p.presentDays))}/${esc(formatNumber(p.absentDays))}/${esc(formatNumber(p.sahraCount))}</td>
+                    <td class="num">${esc(money(p.baseSalary))}</td>
+                    ${hasOvertimePayout ? `<td class="num">${esc(money(p.overtimeTotal || 0))}</td>` : ''}
                     <td class="num">${esc(money(p.bonusesTotal))}</td>
                     <td class="num">${esc(money(p.deductionsTotal))}</td>
                     <td class="num">${esc(money(p.loanDeduction))}</td>
                     <td class="num">${esc(money(p.netPaid))}</td>
+                    <td>${esc(p.notes || '—')}</td>
                   </tr>`
                     )
                     .join('')
-                : '<tr><td colspan="8" class="pdf-empty">لا توجد رواتب مصروفة بعد</td></tr>'
+                : `<tr><td colspan="${payoutColCount}" class="pdf-empty">لا توجد رواتب مصروفة بعد</td></tr>`
             }
           </tbody>
+          ${
+            input.payouts.length
+              ? `<tfoot>
+                  <tr class="row-total">
+                    <td colspan="4">الإجمالي (${esc(formatNumber(input.payouts.length))} دفعة)</td>
+                    <td class="num">${esc(money(payoutTotals.baseSalary))}</td>
+                    ${hasOvertimePayout ? `<td class="num">${esc(money(payoutTotals.overtimeTotal))}</td>` : ''}
+                    <td class="num">${esc(money(payoutTotals.bonusesTotal))}</td>
+                    <td class="num">${esc(money(payoutTotals.deductionsTotal))}</td>
+                    <td class="num">${esc(money(payoutTotals.loanDeduction))}</td>
+                    <td class="num">${esc(money(payoutTotals.netPaid))}</td>
+                    <td></td>
+                  </tr>
+                </tfoot>`
+              : ''
+          }
         </table>
       </div>
     </section>
+
     <section class="pdf-section" style="margin-top: 14px;">
-      <h3 class="pdf-section-title">سجل الغياب والسهرات</h3>
+      <h3 class="pdf-section-title">تفاصيل السُلف (${esc(formatNumber(input.loans.length))})</h3>
+      <div class="pdf-table-wrap">
+        <table class="pdf-table wide-table">
+          <thead>
+            <tr>
+              <th>تاريخ السُلفة</th>
+              <th class="num">إجمالي السُلفة</th>
+              <th class="num">القسط الشهري</th>
+              <th class="num">المسدد</th>
+              <th class="num">المتبقي</th>
+              <th>الحالة</th>
+              <th>ملاحظات</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              input.loans.length
+                ? input.loans
+                    .map(
+                      (l) => `
+                  <tr>
+                    <td class="num">${esc(l.loanDate)}</td>
+                    <td class="num">${esc(money(l.totalAmount))}</td>
+                    <td class="num">${esc(money(l.monthlyInstallment))}</td>
+                    <td class="num">${esc(money(l.paidAmount))}</td>
+                    <td class="num">${esc(money(l.remainingAmount))}</td>
+                    <td>${esc(l.status)}</td>
+                    <td>${esc(l.notes || '—')}</td>
+                  </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="7" class="pdf-empty">لا توجد سُلف مسجلة لهذا الموظف</td></tr>'
+            }
+          </tbody>
+          ${
+            input.loans.length
+              ? `<tfoot>
+                  <tr class="row-total">
+                    <td>الإجمالي (${esc(formatNumber(input.loans.length))} سُلفة)</td>
+                    <td class="num">${esc(money(loanTotals.totalAmount))}</td>
+                    <td class="num">—</td>
+                    <td class="num">${esc(money(loanTotals.paidAmount))}</td>
+                    <td class="num">${esc(money(loanTotals.remainingAmount))}</td>
+                    <td colspan="2"></td>
+                  </tr>
+                </tfoot>`
+              : ''
+          }
+        </table>
+      </div>
+    </section>
+
+    <section class="pdf-section" style="margin-top: 14px;">
+      <h3 class="pdf-section-title">سجل المدفوعات والمكافآت والخصومات وأقساط السُلف (${esc(formatNumber(input.adjustments.length))})</h3>
+      <div class="pdf-table-wrap">
+        <table class="pdf-table wide-table">
+          <thead>
+            <tr>
+              <th>التاريخ</th>
+              <th>النوع</th>
+              <th class="num">المبلغ</th>
+              <th>السبب / البيان</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              input.adjustments.length
+                ? input.adjustments
+                    .map(
+                      (a) => `
+                  <tr>
+                    <td class="num">${esc(a.txDate)}</td>
+                    <td>${esc(a.kindLabel)}</td>
+                    <td class="num">${esc(money(a.amount))}</td>
+                    <td>${esc(a.reason || '—')}</td>
+                  </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="4" class="pdf-empty">لا توجد حركات مالية مسجلة</td></tr>'
+            }
+          </tbody>
+          ${
+            input.adjustments.length
+              ? `<tfoot>
+                  <tr class="row-total">
+                    <td colspan="2">ملخص الحركات: مكافآت ${esc(money(adjTotals.bonuses))} • خصومات ${esc(money(adjTotals.deductions))}${adjTotals.overtime > 0 ? ` • إضافي سابق ${esc(money(adjTotals.overtime))}` : ''}</td>
+                    <td class="num">أقساط سُلف: ${esc(money(adjTotals.loanRepayments))}</td>
+                    <td></td>
+                  </tr>
+                </tfoot>`
+              : ''
+          }
+        </table>
+      </div>
+    </section>
+
+    <section class="pdf-section" style="margin-top: 14px;">
+      <h3 class="pdf-section-title">سجل الغياب والتأخير والسهرات</h3>
       <div class="pdf-table-wrap">
         <table class="pdf-table wide-table">
           <thead>
@@ -486,9 +671,9 @@ export function buildEmployeeProfileReportHtml(input: EmployeeProfileReportInput
 
   return buildUnifiedReportTemplate({
     companyName: input.companyName,
-    docBadge: 'ملف موظف وسجل تاريخي',
+    docBadge: 'ملف موظف وسجل مالي وتاريخي',
     entityTitle: `الموظف: ${input.employeeName}`,
-    entitySubtitle: `الوظيفة: ${input.jobTitle}${input.paymentMethod ? ` — طريقة الصرف: ${input.paymentMethod}` : ''}`,
+    entitySubtitle: `الوظيفة: ${input.jobTitle}${input.department ? ` — القسم: ${input.department}` : ''}${input.paymentMethod ? ` — طريقة الصرف: ${input.paymentMethod}` : ''}`,
     meta: [{ label: 'تاريخ التقرير', value: new Date().toLocaleDateString('ar-EG') }],
     bodyHtml,
     footerStamp: 'ملف موظف صادر من النظام',

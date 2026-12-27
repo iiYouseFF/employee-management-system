@@ -16,6 +16,7 @@ import {
 import {
   useAddAdjustment,
   useCreateLoan,
+  useEmployeeAdjustmentsByEmployee,
   useEmployeeAttendanceHistory,
   useEmployeeLoansByEmployee,
   useEmployeePayouts,
@@ -23,6 +24,7 @@ import {
   useSaveEmployee,
   type SaveEmployeeInput,
 } from './useHr'
+import { countUnloggedFridays } from './hrAttendanceUtils'
 import EmployeeFormModal from './EmployeeFormModal'
 import EmployeeOverviewTab from './profile/EmployeeOverviewTab'
 import EmployeeAttendanceHistoryTab from './profile/EmployeeAttendanceHistoryTab'
@@ -40,6 +42,13 @@ const ARABIC_MONTHS = [
   'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
   'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر',
 ]
+
+const ADJUSTMENT_KIND_LABELS: Record<AdjustmentKind, string> = {
+  bonus: 'مكافأة',
+  deduction: 'خصم',
+  overtime: 'إضافي (قديم)',
+  loan_repayment: 'قسط سُلفة',
+}
 
 function initials(name: string): string {
   return name
@@ -78,6 +87,7 @@ export default function EmployeeProfileView({
   const { data: allAttendance = [] } = useEmployeeAttendanceHistory(employeeId)
   const { data: payouts = [] } = useEmployeePayouts(employeeId)
   const { data: loans = [] } = useEmployeeLoansByEmployee(employeeId)
+  const { data: adjustments = [] } = useEmployeeAdjustmentsByEmployee(employeeId)
   const { data: settings } = useSettings()
   const { can } = useAuth()
   const canPrint = can('export_print')
@@ -104,14 +114,16 @@ export default function EmployeeProfileView({
       } else if (a.status === 'absent') absent += 1
       if (a.has_sahra) sahra += 1
     }
+    const autoFridays = countUnloggedFridays(allAttendance, employee)
+    present += autoFridays
     const totalPaid = fromPiastres(payouts.reduce((s, p) => s + toPiastres(p.net_paid), 0))
     const activeLoan = fromPiastres(
       loans
         .filter((l) => l.status === 'active')
         .reduce((s, l) => s + toPiastres(l.remaining_amount), 0),
     )
-    return { present, absent, late, sahra, totalPaid, activeLoan }
-  }, [allAttendance, payouts, loans])
+    return { present, autoFridays, absent, late, sahra, totalPaid, activeLoan }
+  }, [allAttendance, employee, payouts, loans])
 
   const openEditModal = (emp: EmployeeRow) => {
     setEditing({
@@ -215,8 +227,10 @@ export default function EmployeeProfileView({
         employeeName: employee.full_name,
         jobTitle: employee.job_title,
         department: employee.department,
+        employmentType: EMPLOYMENT_TYPE_LABELS[employee.employment_type] || 'دوام كامل',
         phone: employee.phone,
         nationalId: employee.national_id,
+        address: employee.address,
         hireDate: employee.hire_date,
         baseSalary: employee.base_salary,
         paymentMethod: employee.payment_method,
@@ -232,11 +246,34 @@ export default function EmployeeProfileView({
           paymentMethod: p.payment_method,
           presentDays: p.present_days,
           absentDays: p.absent_days,
+          lateDays: p.late_days,
           sahraCount: p.sahra_count,
+          baseSalary: p.base_salary,
+          overtimeTotal: p.overtime_total,
           bonusesTotal: p.bonuses_total,
           deductionsTotal: p.deductions_total,
           loanDeduction: p.loan_deduction,
           netPaid: p.net_paid,
+          notes: p.notes,
+        })),
+        loans: loans.map((l) => {
+          const paidP = Math.max(0, toPiastres(l.total_amount) - toPiastres(l.remaining_amount))
+          return {
+            loanDate: l.loan_date,
+            totalAmount: l.total_amount,
+            monthlyInstallment: l.monthly_installment,
+            paidAmount: fromPiastres(paidP),
+            remainingAmount: l.remaining_amount,
+            status: l.status === 'settled' ? 'مسددة' : 'نشطة',
+            notes: l.notes,
+          }
+        }),
+        adjustments: adjustments.map((a) => ({
+          txDate: a.tx_date,
+          kind: a.kind,
+          kindLabel: ADJUSTMENT_KIND_LABELS[a.kind],
+          amount: a.amount,
+          reason: a.reason,
         })),
         absences: allAttendance
           .filter((a) => a.status === 'absent' || a.status === 'late' || a.status === 'excused' || a.has_sahra)
@@ -363,6 +400,11 @@ export default function EmployeeProfileView({
             <div className="text-lg font-black text-emerald-700 font-num tabular-nums">
               {formatNumber(summary.present)} يوم
             </div>
+            {summary.autoFridays > 0 && (
+              <div className="text-[10px] font-semibold text-slate-500">
+                منها {formatNumber(summary.autoFridays)} جمعة تلقائي
+              </div>
+            )}
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-3">
             <div className="text-[11px] font-bold text-slate-500">إجمالي الغياب</div>

@@ -3,6 +3,7 @@ import { formatNumber, getTodayISO } from '@/shared/lib/format'
 import { MobileCard, MobileCardRow, MobileCardsGrid } from '@/shared/ui/MobileCards'
 import { ATTENDANCE_STATUS_LABELS, type AttendanceLogRow, type AttendanceStatus, type EmployeeRow } from './hr.types'
 import { useAttendanceLogs, useEmployees, useUpsertAttendance, type UpsertAttendanceInput } from './useHr'
+import { isFridayISO } from './hrAttendanceUtils'
 
 interface AttendanceSectionProps {
   showToast: (message: string) => void
@@ -129,9 +130,15 @@ export default function AttendanceSection({ showToast, onSelectEmployee }: Atten
   }
 
   const isLoading = empLoading || logsLoading
+  const selectedIsFriday = isFridayISO(workDate)
 
   return (
     <div className="space-y-4">
+      {selectedIsFriday && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-900">
+          يوم الجمعة — يُحتسب تلقائياً كيوم حضور لجميع الموظفين (سجّل هنا فقط لإضافة سهرة أو تعديل حالة موظف).
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">

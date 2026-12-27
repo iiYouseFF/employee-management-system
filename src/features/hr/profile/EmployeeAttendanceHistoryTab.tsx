@@ -9,6 +9,7 @@ import {
   type EmployeeRow,
 } from '../hr.types'
 import { useDeleteAttendanceLog, useEmployeeAttendanceHistory, useUpsertAttendance } from '../useHr'
+import { countUnloggedFridays } from '../hrAttendanceUtils'
 
 interface EmployeeAttendanceHistoryTabProps {
   employee: EmployeeRow
@@ -109,10 +110,12 @@ export default function EmployeeAttendanceHistoryTab({
       else if (l.status === 'excused') excused += 1
       if (l.has_sahra) sahra += 1
     }
-    const total = logs.length
+    const autoFridays = countUnloggedFridays(logs, employee, bounds.from, bounds.to)
+    present += autoFridays
+    const total = logs.length + autoFridays
     const rate = total > 0 ? Math.round((present / total) * 100) : 0
-    return { present, absent, late, excused, sahra, total, rate }
-  }, [logs])
+    return { present, autoFridays, absent, late, excused, sahra, total, rate }
+  }, [logs, employee, bounds.from, bounds.to])
 
   const filteredLogs = useMemo(() => {
     if (statusFilter === 'all') return logs
@@ -258,6 +261,11 @@ export default function EmployeeAttendanceHistoryTab({
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
           <div className="text-[11px] font-bold text-emerald-700">أيام الحضور</div>
           <div className="text-lg font-black text-emerald-900 font-num tabular-nums">{formatNumber(stats.present)}</div>
+          {stats.autoFridays > 0 && (
+            <div className="text-[10px] font-semibold text-emerald-700">
+              +{formatNumber(stats.autoFridays)} جمعة تلقائي
+            </div>
+          )}
         </div>
         <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3">
           <div className="text-[11px] font-bold text-rose-700">أيام الغياب</div>
