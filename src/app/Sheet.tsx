@@ -12,6 +12,7 @@ import {
 import CashTab from '@/features/sales/CashTab'
 import CreditTab from '@/features/sales/CreditTab'
 import CartonaTab from '@/features/sales/CartonaTab'
+import OrderLifecycleBoardTab from '@/features/sales/OrderLifecycleBoardTab'
 import OverdueInvoicesTab from '@/features/sales/OverdueInvoicesTab'
 import { useUnpaidCreditInvoices } from '@/features/sales/useInvoices'
 import PaymentsTab from '@/features/payments/PaymentsTab'
@@ -53,7 +54,7 @@ const REP_OPTIONAL_TABS = ['inventory', 'monthly']
 const MANAGER_TABS = [
   ...REP_TABS,
   'suppliers', 'supplier_purchases', 'supplier_returns', 'supplier_payments', 'supplier_statement',
-  'expenses', 'inventory', 'monthly', 'kpi', 'reps', 'hr_payroll', 'audit_logs',
+  'expenses', 'inventory', 'monthly', 'kpi', 'reps', 'hr_payroll', 'audit_logs', 'order_lifecycle',
 ]
 
 function AuthNotice({
@@ -131,6 +132,9 @@ export default function Sheet() {
   const canCallCustomers = can('call_customers')
 
   const setActiveTab = (tab: string) => {
+    // Role guard: a tab outside the current role's allowed list can never be
+    // opened (e.g. a stale quick-action signal for a manager-only tab).
+    if (!allowedTabs.includes(tab)) return
     setActiveTabState(tab)
     // A normal tab switch always opens Inventory in its default on-hand view.
     setInventoryNav((prev) => ({ filter: 'all', nonce: prev.nonce + 1 }))
@@ -188,6 +192,7 @@ export default function Sheet() {
     suppliers: 'دليل الموردين', supplier_purchases: 'مشتريات الموردين', supplier_returns: 'مرتجعات المشتريات', supplier_payments: 'مدفوعات الموردين', supplier_statement: 'كشف حساب مورد',
     expenses: 'المصاريف', inventory: 'المخزون', products: 'كتالوج الأسعار والمنتجات',
     kpi: 'مؤشرات الأداء المالية (KPIs)', hr_payroll: 'شؤون الموظفين والرواتب', audit_logs: 'سجل العمليات والنظام',
+    order_lifecycle: 'دورة طلبات المنصات',
   }
   const customTabNames = typeof settings?.tab_names === 'object' && settings?.tab_names !== null ? (settings.tab_names as Record<string, string>) : {}
   const getTabLabel = (key: string) => customTabNames[key] || defaultTabNames[key] || key
@@ -216,6 +221,7 @@ export default function Sheet() {
         { id: 'cash', label: getTabLabel('cash') },
         { id: 'credit', label: getTabLabel('credit') },
         { id: 'cartona', label: getTabLabel('cartona') },
+        { id: 'order_lifecycle', label: getTabLabel('order_lifecycle') },
         { id: 'overdue_invoices', label: getTabLabel('overdue_invoices'), badge: overdueCount > 0 ? overdueCount : undefined },
         { id: 'payments', label: getTabLabel('payments') },
         { id: 'statement', label: getTabLabel('statement') },
@@ -508,6 +514,9 @@ export default function Sheet() {
               canCreateCash={canCreateCashInvoice}
               canCreateCredit={canCreateCreditInvoice}
             />
+          )}
+          {activeTab === 'order_lifecycle' && isManager && (
+            <OrderLifecycleBoardTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} />
           )}
           {activeTab === 'overdue_invoices' && <OverdueInvoicesTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} />}
           {activeTab === 'payments' && <PaymentsTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} isReadOnly={!canRecordPayment} createSignal={pending === 'payments' ? nonce : undefined} onSignalHandled={consume} />}

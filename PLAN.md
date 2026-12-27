@@ -606,3 +606,50 @@ without double-importing the same order.
       is green and manual code/RPC checks above were completed.
 - [ ] Manual sample-file verification (25 orders, remap one product, re-upload)
 
+# Six-stage marketplace delivery lifecycle + rep custody ledger (re-landed 2026-12-27)
+
+## Goal
+Replace the single-step "import → invoice" flow for Cartona/MaxAB orders with a strict
+six-stage pipeline — تجهيز → تحميل سيارة → تسليم → نتيجة التسليم → عهدة → ترحيل — where stock
+leaves the warehouse only when the truck loads, undelivered units return automatically, driver
+cash lands in a rep custody ledger, and invoices are created only by the accountant posting
+`SECURITY DEFINER` RPCs.
+
+## Database (already applied remotely on 2026-12-12 as `six_stage_*`; repo parity restored 2026-12-27)
+- `supabase/migrations/0062_six_stage_delivery_custody_lifecycle.sql` (orig. 0059):
+  `marketplace_orders`, `marketplace_order_lines`, `rep_custody_entries` with RLS,
+  `route_dispatch`/`route_return` movement types, and the four transition RPCs.
+- `0063_six_stage_lifecycle_delivered_totals.sql` (orig. 0060): ordered totals stay immutable;
+  delivered net/prorated discount in `delivered_total_amount`/`delivered_discount_amount`;
+  custody handover amount is DB-authoritative.
+- `0064_six_stage_lifecycle_stock_aggregation.sql` (orig. 0061): dispatch/return stock
+  movements aggregated per product (piece + package lines).
+- `0065_six_stage_lifecycle_rpc_hardening.sql` (orig. 0062): route returns store avg cost,
+  dispatch price per base with ATP availability, distinct-count guards on bulk RPCs,
+  outcome-retry guard, cash posting always attributes the order's rep.
+These four files are additive/idempotent; no remote re-apply is needed. Five Cartona orders
+imported on 2026-12-12 are currently in `loading` and are untouched by this restore.
+
+## Frontend
+- `OrderLifecycleBoardTab.tsx` (manager-only `order_lifecycle` tab in `Sheet.tsx`): 6 stage tabs
+  with live counts, rep filter, visible-row selection, assign → loading, start delivery,
+  loading sheet print (`إذن تحميل السيارة`), outcome modal, custody handover/balances, posting.
+- `DeliveryOutcomeModal.tsx`, `loadingSheetPrint.ts`, `useOrderLifecycle.ts`: per-line delivered
+  qty, driver cash / app settled split, prorated discount, derived credit, piastre rounding.
+- `MarketplaceImportModal.tsx` / `useInvoices.ts`: importer saves `stage='preparing'` orders
+  with lines, discount, due date, down payment and notes; duplicate keys include `marketplace_orders`.
+- `src/shared/types/supabase.ts`: additive merge of the 3 tables + Relationships, 4 RPCs and
+  the 2 `delivered_*` columns into the current HR-generated types.
+
+## Acceptance criteria
+- [x] DB parity: 3 tables, RLS, 4 hardened RPCs and delivered columns verified live
+- [x] Importer saves `preparing` orders with lines, discount, due date and notes; duplicates blocked
+- [x] 6 board tabs with accurate live counts (including the 5 existing `loading` orders)
+- [x] Loading sheet print, outcome editor + payment split, custody ledger, accountant posting
+- [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
+- [x] Reviewer history: rounds 1–2 FAIL fixed via orig. 0060/0061 + frontend; final reviewer
+      PASS WITH NOTES, scoped majors/minors fixed in orig. 0062 + frontend
+- [ ] Authenticated RTL/LTR 375px/1440px manual QA (no credentials supplied)
+- [ ] Deferred (next migration `0066` with checkpoint, logged in `docs/KNOWN_ISSUES.md`):
+      global avg-cost `'in'`-only redefinition and KPI COGS for `route_*` movements
+

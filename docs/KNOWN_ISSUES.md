@@ -3,18 +3,20 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0062_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0066_…` or later, never edit applied files)
 
-**Status (2026-12-27):** migrations through `0061_count_fridays_as_attendance` are applied on the
-remote project (`pswyzpadnicjwdqgwwtd`), including the `six_stage_delivery_custody_lifecycle` series
-from 2026-12-12. `0059` added 10 employee profile columns to `public.employees`, count-based
+**Status (2026-12-27):** migrations through `0065_six_stage_lifecycle_rpc_hardening` are applied on the
+remote project (`pswyzpadnicjwdqgwwtd`). The four lifecycle SQL files were restored to the repo as
+`0062`–`0065` (originally authored as `0059`–`0062` and applied remotely on 2026-12-12 under
+`six_stage_*` names; they are additive/idempotent, so no remote re-apply is needed). Five Cartona
+orders imported on 2026-12-12 are currently in `loading`. `0059` added 10 employee profile columns to `public.employees`, count-based
 `has_sahra` (`سهرات`) to `public.attendance_logs`, the per-employee `public.employee_payroll_payouts`
 table with RLS + audit trigger, `public.monthly_payroll_summary_v2(int, int)` (count-based سهرات +
 paid status), and atomic `public.settle_monthly_payroll(int, int, date, text, text)`. `0060`
 explicitly revoked `anon` EXECUTE privileges on all three payroll RPCs (`monthly_payroll_summary`,
 `monthly_payroll_summary_v2`, `settle_monthly_payroll`). `0061` updated `monthly_payroll_summary_v2`
 to count unlogged Fridays (within active employment bounds up to `current_date`) as present days
-without double-counting logged Fridays. **The next free remote number is `0062`.**
+without double-counting logged Fridays. **The next free remote number is `0066`.**
 
 **Status (2026-12-02):** migrations through `0051_fix_credit_limit_lookup` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now
@@ -35,7 +37,26 @@ entry. `0044` re-applied the products catalog import after the reset, `0045` see
 from `seed/customers_clean.xlsx`, `0046` added the rep `call_customers` permission; `0047`
 temporarily inverted the customer opening balance before `0048` restored the receivable
 convention; `0049` included that opening balance in the statements-list current receivable.
-`0050` unified the live receivable as `opening + confirmed credit invoices - down payments - all payments - credit-balance returns`, added `customers.credit_limit`, added `v_customer_live_balances`, made `v_credit_invoices`/`v_customer_statement`/`kpi_summary`/`receivables_aging` use that canonical balance, and added projected-balance credit-limit validation in `save_credit_invoice()`. `0051` fixed `v_customer_live_balances` to append `credit_limit` at the end (0050 accidentally omitted it, breaking the new validation lookup), and `0051_product_packaging_units` added multi-unit packaging (`sold_unit_type`, `unit_label`, `conversion_factor`, `base_qty`) to invoice/supplier/purchase lines and the invoice RPCs. `0052` added the customer address, `0053` hardened the supplier-purchase edit delta check, `0054` added the marketplace import columns, `0055` restored the packaging-aware invoice RPCs that `0054` had overwritten, `0056` added 25 missing supplier catalog products to `public.products`, `0057` renamed the 240 matched products to match the supplier CSV names (splitting `0106-0100` for Pepsi Star 355ml and assigning `0136-0002` to the tissue product), and `0058` replaced phone/fake-email auth with internal usernames (drops `get_email_by_phone()`, adds `reps.username`/`user_roles.username`/`is_active` + `auth_events`). **The next free remote number is `0059`.**
+`0050` unified the live receivable as `opening + confirmed credit invoices - down payments - all payments - credit-balance returns`, added `customers.credit_limit`, added `v_customer_live_balances`, made `v_credit_invoices`/`v_customer_statement`/`kpi_summary`/`receivables_aging` use that canonical balance, and added projected-balance credit-limit validation in `save_credit_invoice()`. `0051` fixed `v_customer_live_balances` to append `credit_limit` at the end (0050 accidentally omitted it, breaking the new validation lookup), and `0051_product_packaging_units` added multi-unit packaging (`sold_unit_type`, `unit_label`, `conversion_factor`, `base_qty`) to invoice/supplier/purchase lines and the invoice RPCs. `0052` added the customer address, `0053` hardened the supplier-purchase edit delta check, `0054` added the marketplace import columns, `0055` restored the packaging-aware invoice RPCs that `0054` had overwritten, `0056` added 25 missing supplier catalog products to `public.products`, `0057` renamed the 240 matched products to match the supplier CSV names (splitting `0106-0100` for Pepsi Star 355ml and assigning `0136-0002` to the tissue product), and `0058` replaced phone/fake-email auth with internal usernames (drops `get_email_by_phone()`, adds `reps.username`/`user_roles.username`/`is_active` + `auth_events`). Followed by the HR migrations `0059`–`0061` and the lifecycle parity files `0062`–`0065`; see the status at the top of this section.
+
+### Six-stage lifecycle follow-ups (deferred to a new approved migration `0066_…`)
+
+Two final-review majors were deliberately **not** folded into the lifecycle hardening because they
+redefine global valuation/reporting for every product (migration track, plan checkpoint required):
+- `product_avg_cost` / `product_stock_summary_v3` average `unit_cost` over all `qty > 0`
+  movements. Restricting the average to `movement_type = 'in'` (purchases) would stop any
+  non-purchase positive movement with a selling-price `unit_cost` from inflating avg cost.
+  The lifecycle hardening already makes route returns store avg cost, so this is now a consistency
+  hardening, not a marketplace blocker. Assess impact on manual `adjustment` movements first.
+- KPI COGS counts only `movement_type = 'out'` invoice references, so marketplace
+  (`route_*`) deliveries post revenue with zero COGS. Extend `kpi_summary` COGS with net
+  route movements (`ABS(dispatch) − returns`, by `avg_cost_snapshot`, period by `posted_at`)
+  before relying on KPI gross margin for marketplace sales. Five orders are currently in
+  `loading` (none posted yet), so landing this before first posting avoids any backfill.
+- `rep_custody_entries.amount` has `CHECK (amount > 0)`, so manual `adjustment` entries can only
+  increase a rep's custody balance, never reduce it. The board counts `adjustment` as `cash_in`.
+  If downward manual corrections are needed, add an additive migration relaxing the check and
+  make the balance sign-aware (or introduce a separate `adjustment_out` entry type).
 
 ### Marketplace import + packaging RPC restore (`0054` → `0055`, applied 2026-12-05)
 

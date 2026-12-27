@@ -1,8 +1,9 @@
 import { useCallback, useMemo, useRef, useState, useEffect } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import Modal from '@/shared/ui/Modal'
 import SearchableSelect from '@/shared/ui/SearchableSelect'
 import { toSearchableOptions, normalizePhoneDigits, normalizeSearchText } from '@/shared/ui/searchableSelectUtils'
-import { formatMoney, addDays, toPiastres } from '@/shared/lib/format'
+import { formatMoney, addDays, getTodayISO, toPiastres } from '@/shared/lib/format'
 import { getTenantId } from '@/shared/lib/tenant'
 import { supabase } from '@/shared/lib/supabase'
 import {
@@ -10,24 +11,24 @@ import {
   useUpsertCustomer,
 } from '@/features/sales/useInvoices'
 import {
-  useSaveCashInvoice,
-  useSaveCreditInvoice,
   useProductStock,
-  type InvoiceLine,
 } from '@/features/inventory/useInventory'
 import type { Product } from '@/features/products/useProducts'
 import {
   parseMarketplaceFile,
   buildOrders,
+  attachHeaderMetadata,
   matchCustomer,
   matchProduct,
   buildAliasUpsert,
+  pickDefaultRepId,
   type SourceApp,
   type InvoiceType,
   type SoldUnitType,
   type ColumnMapping,
   type ParsedOrder,
   type CustomerLike,
+  type PaymentHint,
 } from '@/features/sales/marketplaceImport'
 
 const EMPTY_ORDER_KEYS: ReadonlySet<string> = new Set<string>()
@@ -86,11 +87,14 @@ export default function MarketplaceImportModal({
   const inputRef = useRef<HTMLInputElement>(null)
   const aliasPromiseRef = useRef<Promise<void>>(Promise.resolve())
 
-  const saveCash = useSaveCashInvoice()
-  const saveCredit = useSaveCreditInvoice()
   const upsertCustomer = useUpsertCustomer()
+  const queryClient = useQueryClient()
 
-  const { data: existingOrderKeys = EMPTY_ORDER_KEYS } = useImportedExternalOrderKeys()
+  const {
+    data: existingOrderKeys = EMPTY_ORDER_KEYS,
+    isLoading: keysLoading,
+    isError: keysError,
+  } = useImportedExternalOrderKeys()
 
   const productById = useMemo(() => {
     const map = new Map<string, Product>()
@@ -106,6 +110,18 @@ export default function MarketplaceImportModal({
     for (const row of stockRows) map.set(row.product_id, Number(row.on_hand) || 0)
     return map
   }, [stockRows])
+
+  /** Pick cash/credit when the parsed file clearly says so (all known hints agree or majority). */
+  const detectInvoiceType = (list: ParsedOrder[]): InvoiceType | null => {
+    let cash = 0
+    let credit = 0
+    for (const order of list) {
+      if (order.paymentHint === 'cash') cash += 1
+      else if (order.paymentHint === 'credit') credit += 1
+    }
+    if (cash === credit) return null
+    return cash > credit ? 'cash' : 'credit'
+  }
 
   const handleFiles = async (files: File[]) => {
     const selected = files.filter(Boolean)
@@ -169,6 +185,17 @@ export default function MarketplaceImportModal({
         deduped.push(order)
       }
 
+      const detectedType = detectInvoiceType(deduped)
+      if (detectedType) {
+        setInvoiceType(detectedType)
+        const label = detectedType === 'cash' ? 'نقدي (كاش)' : 'آجل'
+        warnings.push(`تم اكتشاف نوع الفواتير من الملف: ${label}. يمكنك تغييره يدويًا قبل الحفظ.`)
+      }
+      const discountedCount = deduped.filter((o) => Number(o.discountAmount) > 0).length
+      if (discountedCount > 0) {
+        warnings.push(`يوجد ${discountedCount} طلب بها خصم — يُحفظ الخصم على الطلب ويُوزّع نسبيًا على الكميات المسلّمة`)
+      }
+
       const isMulti = successfulFiles > 1
       setMultiFileImport(isMulti)
       setHeaders(isMulti ? [] : firstHeaders)
@@ -176,15 +203,15 @@ export default function MarketplaceImportModal({
       setMapping(isMulti ? (firstNeedsManualMapping ? null : firstMapping) : firstMapping)
       setFallbackPrefix(firstFallbackPrefix)
       setParseWarnings(warnings)
-      resolveOrders(deduped)
+      resolveOrders(deduped, detectedType ?? invoiceType)
       setStep(2)
     } finally {
       setParsing(false)
     }
   }
 
-  const resolveOrders = (parsed: ParsedOrder[]) => {
-    const fallbackRep = defaultRepId || reps[0]?.id || ''
+  const resolveOrders = (parsed: ParsedOrder[], fallbackType: InvoiceType = invoiceType) => {
+    const fallbackRep = defaultRepId || pickDefaultRepId(reps)
     const resolved: OrderResolution[] = parsed.map((order, idx) => {
       const customerMatch = matchCustomer(order, customers)
       const duplicate = existingOrderKeys.has(`${platform}:${order.externalOrderId}`)
@@ -201,6 +228,7 @@ export default function MarketplaceImportModal({
       // Suggested / unmapped lines need an explicit confirmation, otherwise a
       // wrong fuzzy match would post silently. Exact matches are pre-selected.
       const needsConfirmation = lines.some((l) => l.matchType !== 'exact')
+      const inferredType: InvoiceType = order.paymentHint === 'cash' ? 'cash' : order.paymentHint === 'credit' ? 'credit' : fallbackType
       return {
         key: `${order.externalOrderId}-${idx}`,
         externalOrderId: order.externalOrderId,
@@ -211,7 +239,13 @@ export default function MarketplaceImportModal({
         customerId: customerMatch.type === 'existing' ? customerMatch.customer.id : '',
         autoCreateCustomer: customerMatch.type === 'new',
         repId: fallbackRep,
-        discountAmount: 0,
+        discountAmount: Math.max(0, Number(order.discountAmount) || 0),
+        customerBalance: order.customerBalance,
+        paymentHint: order.paymentHint,
+        notes: String(order.notes || '').trim(),
+        dueDate: String(order.dueDate || '').trim(),
+        downPayment: Math.max(0, Number(order.downPayment) || 0),
+        invoiceType: inferredType,
         include: !duplicate && !needsConfirmation,
         duplicate,
         lines,
@@ -223,7 +257,8 @@ export default function MarketplaceImportModal({
   const applyMapping = (next: ColumnMapping) => {
     setMapping(next)
     const rebuilt = buildOrders(rawRows, next, fallbackPrefix)
-    resolveOrders(rebuilt)
+    attachHeaderMetadata(rebuilt, rawRows, next)
+    resolveOrders(rebuilt, invoiceType)
   }
 
   // ─── Alias learning cache (fetched once) ───────────────────────────────────────
@@ -261,12 +296,9 @@ export default function MarketplaceImportModal({
   }
 
   const selectProduct = (orderKey: string, lineIdx: number, productId: string) => {
-    const order = orders.find((o) => o.key === orderKey)
-    const line = order?.lines[lineIdx]
+    // Alias learning is deferred to a successful postBatch (see below) so a
+    // tentative pick that is later cancelled never becomes a learned alias.
     patchLine(orderKey, lineIdx, { productId, matchType: 'manual' })
-    if (order && line && productId) {
-      void persistAlias(platform, line.externalName, productId, line.soldUnitType)
-    }
   }
 
   const persistAlias = async (app: SourceApp, externalName: string, productId: string, soldUnitType: SoldUnitType) => {
@@ -296,8 +328,8 @@ export default function MarketplaceImportModal({
   }, [stockByProductId])
 
   const postableLines = useCallback(
-    (order: OrderResolution) => order.lines.filter((l) => l.productId && !isOutOfStockLine(l)),
-    [isOutOfStockLine]
+    (order: OrderResolution) => order.lines.filter((l) => l.productId),
+    []
   )
 
   const orderSubtotal = useCallback(
@@ -316,13 +348,20 @@ export default function MarketplaceImportModal({
     )
   }, [postableLines, orderSubtotal])
 
+  // Duplicate status is derived live from the key set (which may finish
+  // loading after resolveOrders ran), not frozen from parse time.
+  const isDuplicateNow = useCallback(
+    (o: OrderResolution) => o.duplicate || existingOrderKeys.has(`${platform}:${o.externalOrderId}`),
+    [existingOrderKeys, platform]
+  )
+
   const summary = useMemo(() => {
     let ready = 0
     let needsMapping = 0
     let invalid = 0
     let duplicate = 0
     for (const o of orders) {
-      if (o.duplicate) { duplicate += 1; continue }
+      if (isDuplicateNow(o)) { duplicate += 1; continue }
       const postable = postableLines(o)
       const allPostableMapped = postable.length > 0 && postable.every((l) => l.productId)
       const hasUnmappedNonZero = o.lines.some((l) => !l.productId && !isOutOfStockLine(l))
@@ -333,10 +372,10 @@ export default function MarketplaceImportModal({
       if (o.include && allPostableMapped && !hasUnmappedNonZero && valuesValid && customerReady && o.repId) ready += 1
     }
     return { total: orders.length, ready, needsMapping, invalid, duplicate }
-  }, [orders, isOutOfStockLine, postableLines, orderValuesValid])
+  }, [orders, isDuplicateNow, isOutOfStockLine, postableLines, orderValuesValid])
 
   const readyOrders = orders.filter((o) => {
-    if (o.duplicate || !o.include || !o.repId) return false
+    if (isDuplicateNow(o) || !o.include || !o.repId) return false
     if (!(o.customerId || o.autoCreateCustomer)) return false
     const postable = postableLines(o)
     if (postable.length === 0) return false
@@ -350,7 +389,21 @@ export default function MarketplaceImportModal({
 
   // ─── Step 3 → batch posting (partial failures are reported, not hidden) ──────
   const postBatch = async () => {
-    if (posting || readyOrders.length === 0) return
+    // Never post on an unverified duplicate set (keys loading/error = unknown).
+    if (posting || keysLoading || keysError || readyOrders.length === 0) return
+    // Re-verify duplicates against a fresh key read before posting anything.
+    await queryClient.refetchQueries({ queryKey: ['imported-external-order-keys'] })
+    const freshKeys = queryClient.getQueryData<Set<string>>(['imported-external-order-keys']) || existingOrderKeys
+    const nowDuplicate = readyOrders.filter((o) => freshKeys.has(`${platform}:${o.externalOrderId}`))
+    if (nowDuplicate.length > 0) {
+      setResult({
+        saved: 0,
+        failed: nowDuplicate.length,
+        errors: nowDuplicate.map((o) => ({ externalOrderId: o.externalOrderId, message: 'طلب مكرر — تم استيراده سابقاً' })),
+      })
+      setStep(3)
+      return
+    }
     setPosting(true)
     setResult(null)
     setProgress({ done: 0, total: readyOrders.length })
@@ -389,53 +442,91 @@ export default function MarketplaceImportModal({
         }
         if (!customerId) throw new Error('العميل غير محدد')
 
-        const lines: InvoiceLine[] = postableLines(order).map((l) => {
+        const lines = postableLines(order).map((l) => {
           const product = productById.get(l.productId)
           return {
             product_id: l.productId,
-            qty: l.qty,
-            unit_price: l.unitPrice,
-            unit: lineUnitLabel(product, l.soldUnitType),
-            unit_label: lineUnitLabel(product, l.soldUnitType),
+            ordered_qty: Number(l.qty) || 0,
+            unit_price: Number(l.unitPrice) || 0,
             sold_unit_type: l.soldUnitType,
+            unit_label: lineUnitLabel(product, l.soldUnitType) || null,
             conversion_factor: lineConversion(product, l.soldUnitType),
           }
         })
-        if (lines.length === 0) throw new Error('كل أصناف هذا الطلب رصيدها الحالي 0')
+        if (lines.length === 0) throw new Error('لا توجد أصناف صالحة في هذا الطلب')
 
-        const invoiceNo = `${platform.toUpperCase()}-${order.externalOrderId}`
-        const baseInvoice: Record<string, unknown> = {
-          date: order.date,
-          invoice_no: invoiceNo,
-          customer_id: customerId,
-          rep_id: order.repId,
-          item: '',
-          notes: `استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'}`,
-          status: 'confirmed',
-          source_app: platform,
-          external_order_id: order.externalOrderId,
-          discount_amount: Math.max(0, Number(order.discountAmount) || 0),
-        }
+        const ownerId = await getTenantId()
+        const discountAmount = Math.max(0, Number(order.discountAmount) || 0)
+        const gross = lines.reduce((sum, line) => sum + line.ordered_qty * line.unit_price, 0)
+        const netAmount = Math.max(0, Math.round((gross - discountAmount) * 100) / 100)
+        // A down payment already collected by the platform is carried as the
+        // app-settled part of the split for BOTH cash and credit orders; the
+        // driver's cash is entered at outcome.
+        const downPayment = Math.min(netAmount, Math.max(0, Number(order.downPayment) || 0))
+        const importedNotes = String(order.notes || '').trim()
+        const notes = [`استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'}`, importedNotes].filter(Boolean).join(' — ')
 
-        if (invoiceType === 'cash') {
-          await saveCash.mutateAsync({ invoice: baseInvoice, lines })
-        } else {
-          await saveCredit.mutateAsync({ invoice: { ...baseInvoice, due_date: addDays(order.date, 15), paid: 0 }, lines })
+        // The order starts in `preparing`; stock, invoices and custody are only
+        // created by the lifecycle RPCs when the truck is loaded/posted.
+        const { data: inserted, error: orderError } = await supabase
+          .from('marketplace_orders')
+          .insert({
+            owner_id: ownerId,
+            source_app: platform,
+            external_order_id: order.externalOrderId,
+            customer_id: customerId,
+            rep_id: order.repId || null,
+            order_date: order.date || getTodayISO(),
+            invoice_type: order.invoiceType,
+            stage: 'preparing',
+            total_amount: netAmount,
+            discount_amount: discountAmount,
+            app_settled_amount: downPayment,
+            due_date: order.invoiceType === 'credit' ? (order.dueDate || addDays(order.date || getTodayISO(), 15)) : null,
+            notes,
+          })
+          .select('id')
+          .single()
+        if (orderError) throw orderError
+
+        const orderId = (inserted as { id: string }).id
+        const { error: linesError } = await supabase
+          .from('marketplace_order_lines')
+          .insert(lines.map((line) => ({ ...line, owner_id: ownerId, order_id: orderId })))
+        if (linesError) {
+          // Never leave a header without lines behind.
+          const { error: cleanupError } = await supabase
+            .from('marketplace_orders')
+            .delete()
+            .eq('id', orderId)
+          if (cleanupError) {
+            console.warn('فشل تنظيف رأس الطلب بعد فشل حفظ الأصناف:', cleanupError.message)
+          }
+          throw linesError
         }
         saved += 1
+
+        // Learn aliases only for orders that actually posted (best-effort).
+        for (const resolutionLine of order.lines) {
+          if (resolutionLine.productId && resolutionLine.matchType !== 'exact') {
+            await persistAlias(platform, resolutionLine.externalName, resolutionLine.productId, resolutionLine.soldUnitType)
+          }
+        }
       } catch (e) {
         failed += 1
         errors.push({
           externalOrderId: order.externalOrderId,
           message: (e as Error).message || 'خطأ غير معروف',
         })
-        // Never leave an orphan customer behind when its invoice failed.
+        // Never leave an orphan customer behind when its order failed.
         if (createdCustomerId) {
           if (createdCustomerKey) customerCache.delete(createdCustomerKey)
-          try {
-            await supabase.from('customers').delete().eq('id', createdCustomerId)
-          } catch {
-            /* Best-effort cleanup. */
+          const { error: customerCleanupError } = await supabase
+            .from('customers')
+            .delete()
+            .eq('id', createdCustomerId)
+          if (customerCleanupError) {
+            console.warn('فشل حذف العميل المؤقت بعد فشل حفظ الطلب:', customerCleanupError.message)
           }
         }
       }
@@ -445,7 +536,13 @@ export default function MarketplaceImportModal({
     setPosting(false)
     setResult({ saved, failed, errors })
     setStep(3)
-    if (saved > 0) onSaved(`تم استيراد ${saved} فاتورة${failed ? ` — فشل ${failed}` : ''}`)
+    if (saved > 0) {
+      // Refresh the lifecycle board and the duplicate-key set immediately so
+      // the new orders appear and a same-session re-upload is flagged.
+      void queryClient.invalidateQueries({ queryKey: ['marketplace-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['imported-external-order-keys'] })
+      onSaved(`تم استيراد ${saved} طلب إلى مرحلة التجهيز${failed ? ` — فشل ${failed}` : ''}`)
+    }
   }
 
   const lineUnitLabel = (product: Product | undefined, soldUnitType: SoldUnitType): string => {
@@ -480,6 +577,12 @@ export default function MarketplaceImportModal({
     autoCreateCustomer: boolean
     repId: string
     discountAmount: number
+    customerBalance?: number
+    paymentHint?: PaymentHint
+    notes: string
+    dueDate: string
+    downPayment: number
+    invoiceType: InvoiceType
     include: boolean
     duplicate: boolean
     lines: LineResolution[]
@@ -493,10 +596,10 @@ export default function MarketplaceImportModal({
         <div className="space-y-4 text-center">
           <div className="text-5xl">{result.failed === 0 ? '✅' : '⚠️'}</div>
           <p className="text-sm font-bold text-slate-800">
-            تم حفظ <span className="num text-emerald-700">{result.saved}</span> فاتورة بنجاح
+            تم حفظ <span className="num text-emerald-700">{result.saved}</span> طلب في مرحلة التجهيز بنجاح
             {result.failed > 0 && <> — تعذّر حفظ <span className="num text-rose-600">{result.failed}</span></>}
           </p>
-          <p className="text-xs text-slate-500">تم تحديث المخزون والأرصدة تلقائياً.</p>
+          <p className="text-xs text-slate-500">ستظهر الطلبات في «دورة طلبات المنصات» لبدء التحميل والتسليم. لم تُمس المخزون أو الفواتير بعد.</p>
           {result.errors.length > 0 && (
             <div className="max-h-56 space-y-1.5 overflow-auto rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-start">
               <p className="text-xs font-bold text-rose-800">سبب فشل كل طلب:</p>
@@ -515,14 +618,14 @@ export default function MarketplaceImportModal({
   return (
     <Modal
       title={title}
-      subtitle="استورد ملف إكسل/CSV من كرتونة أو مكسب، راجع الربط، ثم اعتمد الفواتير دفعة واحدة."
+      subtitle="استورد ملف إكسل/CSV من كرتونة أو مكسب، راجع الربط، ثم احفظ الطلبات في مرحلة التجهيز لبدء دورة التحميل والتسليم."
       size="full"
       onClose={posting ? () => {} : onClose}
       footer={
         <div className="flex w-full flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="text-xs font-bold text-slate-600">
             {step === 2 && (
-              <span>جاهز للاعتماد: <span className="num font-extrabold text-emerald-700">{readyOrders.length}</span></span>
+              <span>جاهز للحفظ: <span className="num font-extrabold text-emerald-700">{readyOrders.length}</span></span>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -531,10 +634,16 @@ export default function MarketplaceImportModal({
               <button
                 type="button"
                 onClick={postBatch}
-                disabled={posting || readyOrders.length === 0}
+                disabled={posting || keysLoading || keysError || readyOrders.length === 0}
                 className="app-btn app-btn-primary px-5 text-xs font-bold"
               >
-                {posting ? `جاري حفظ ${progress.done} / ${progress.total}...` : `اعتماد وحفظ الفواتير المحددة (${readyOrders.length})`}
+                {posting
+                  ? `جاري حفظ ${progress.done} / ${progress.total}...`
+                  : keysLoading
+                    ? 'جاري فحص الطلبات المستوردة...'
+                    : keysError
+                      ? 'تعذّر فحص الطلبات المستوردة'
+                      : `حفظ الطلبات المحددة (${readyOrders.length})`}
               </button>
             )}
           </div>
@@ -546,7 +655,7 @@ export default function MarketplaceImportModal({
         <span>→</span>
         <span className={step >= 2 ? 'text-[var(--primary)]' : ''}>2. المراجعة والربط</span>
         <span>→</span>
-        <span>3. الاعتماد</span>
+        <span>3. الحفظ</span>
       </div>
 
       {parseWarnings.length > 0 && step !== 1 && (
@@ -633,7 +742,7 @@ export default function MarketplaceImportModal({
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
             {[
               ['إجمالي الطلبات', summary.total, 'text-slate-900'],
-              ['جاهز للاعتماد', summary.ready, 'text-emerald-700'],
+              ['جاهز للحفظ', summary.ready, 'text-emerald-700'],
               ['يحتاج ربط صنف', summary.needsMapping, 'text-amber-700'],
               ['بيانات غير صالحة', summary.invalid, 'text-rose-600'],
               ['مكرر سابقاً', summary.duplicate, 'text-slate-400'],
@@ -711,8 +820,8 @@ export default function MarketplaceImportModal({
                     <div className="flex items-center gap-2 min-w-0">
                       <input
                         type="checkbox"
-                        checked={order.include && !order.duplicate}
-                        disabled={order.duplicate}
+                        checked={order.include && !isDuplicateNow(order)}
+                        disabled={isDuplicateNow(order)}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => patchOrder(order.key, { include: e.target.checked })}
                         className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
@@ -723,11 +832,26 @@ export default function MarketplaceImportModal({
                       {order.autoCreateCustomer && (
                         <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold">عميل جديد</span>
                       )}
-                      {order.duplicate && (
+                      {isDuplicateNow(order) && (
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold">مكرر سابقاً</span>
                       )}
-                      {!order.lines.every((l) => l.productId) && !order.duplicate && (
+                      {!order.lines.every((l) => l.productId) && !isDuplicateNow(order) && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">يحتاج ربط صنف</span>
+                      )}
+                      {order.discountAmount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 border border-orange-200 text-[10px] font-bold">
+                          خصم {formatMoney(order.discountAmount)}
+                        </span>
+                      )}
+                      {order.customerBalance !== undefined && (
+                        <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 border border-sky-200 text-[10px] font-bold">
+                          رصيد سابق {formatMoney(order.customerBalance)}
+                        </span>
+                      )}
+                      {order.paymentHint && order.paymentHint !== 'unknown' && (
+                        <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${order.invoiceType === 'cash' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 'bg-violet-100 text-violet-700 border-violet-200'}`} title="النوع المقترح من الملف">
+                          {order.invoiceType === 'cash' ? 'نوع الطلب: نقدي' : 'نوع الطلب: آجل'}
+                        </span>
                       )}
                     </div>
                     <div className="flex items-center gap-3">
@@ -788,6 +912,37 @@ export default function MarketplaceImportModal({
                             placeholder="0.00"
                           />
                         </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">نوع الفاتورة</label>
+                          <select
+                            className="app-input text-xs"
+                            value={order.invoiceType}
+                            onChange={(e) => {
+                              const nextType = e.target.value as InvoiceType
+                              patchOrder(order.key, {
+                                invoiceType: nextType,
+                                // Due date only applies to credit orders; the down
+                                // payment (platform-settled part) applies to both.
+                                dueDate: nextType === 'cash' ? '' : (order.dueDate || addDays(order.date || getTodayISO(), 15)),
+                              })
+                            }}
+                          >
+                            <option value="cash">نقدي</option>
+                            <option value="credit">آجل</option>
+                          </select>
+                        </div>
+                        <div className={order.invoiceType === 'cash' ? 'opacity-50' : ''}>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">تاريخ الاستحقاق / القسط</label>
+                          <input type="date" value={order.dueDate} disabled={order.invoiceType === 'cash'} onChange={(e) => patchOrder(order.key, { dueDate: e.target.value })} className="app-input text-xs" dir="ltr" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">دفعة مقدمة (ج.م)</label>
+                          <input type="number" min={0} step="0.01" value={order.downPayment} onChange={(e) => patchOrder(order.key, { downPayment: Math.max(0, parseFloat(e.target.value) || 0) })} className="app-input text-xs font-mono" dir="ltr" placeholder="0.00" />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[11px] font-bold text-slate-600 mb-1">ملاحظات الفاتورة</label>
+                          <input type="text" value={order.notes} onChange={(e) => patchOrder(order.key, { notes: e.target.value })} className="app-input text-xs" placeholder="ملاحظات / بيان..." />
+                        </div>
                       </div>
 
                       <div className="space-y-2">
@@ -798,7 +953,7 @@ export default function MarketplaceImportModal({
                               <div className="flex items-center justify-between gap-2">
                                 <span className="text-xs text-slate-600 truncate">من الملف: {line.externalName}</span>
                                 <div className="flex items-center gap-2">
-                                  {outOfStock && <span className="text-[10px] font-bold text-rose-600">رصيد المخزون 0 - سيتم تجاهله</span>}
+                                  {outOfStock && <span className="text-[10px] font-bold text-rose-600">رصيد المخزون 0 — يُحمّل عند التوفير</span>}
                                   {!outOfStock && line.matchType === 'exact' && <span className="text-[10px] font-bold text-emerald-600">مطابق تلقائيًا</span>}
                                   {!outOfStock && line.matchType === 'suggested' && <span className="text-[10px] font-bold text-blue-600">مقترح — أكّد الاختيار</span>}
                                 </div>

@@ -181,7 +181,7 @@ export function useImportedExternalOrderKeys() {
       const pageSize = 1000
       type KeyRow = { source_app: string | null; external_order_id: string | null }
 
-      const fetchTable = async (table: 'cash_invoices' | 'credit_invoices'): Promise<KeyRow[]> => {
+      const fetchTable = async (table: 'cash_invoices' | 'credit_invoices' | 'marketplace_orders'): Promise<KeyRow[]> => {
         const rows: KeyRow[] = []
         for (let from = 0; ; from += pageSize) {
           const { data, error } = await supabase
@@ -198,13 +198,14 @@ export function useImportedExternalOrderKeys() {
         return rows
       }
 
-      const [cashRows, creditRows] = await Promise.all([
+      const [cashRows, creditRows, orderRows] = await Promise.all([
         fetchTable('cash_invoices'),
         fetchTable('credit_invoices'),
+        fetchTable('marketplace_orders'),
       ])
 
       const keys = new Set<string>()
-      for (const row of [...cashRows, ...creditRows]) {
+      for (const row of [...cashRows, ...creditRows, ...orderRows]) {
         if (row.source_app && row.external_order_id) {
           keys.add(`${row.source_app}:${row.external_order_id}`)
         }

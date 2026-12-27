@@ -1,5 +1,26 @@
 ﻿# LOG
 
+## 2026-12-27 - Re-land six-stage marketplace delivery lifecycle + rep custody ledger
+- Track: feature (plan checkpoint approved). Reverts the earlier code-only revert `64f7f21`
+  by restoring the reviewed lifecycle implementation on top of current `main`.
+- DB: no new remote DDL — the four lifecycle migrations were already applied remotely on
+  2026-12-12 (`six_stage_delivery_custody_lifecycle`, `six_stage_lifecycle_delivered_totals`,
+  `six_stage_lifecycle_stock_aggregation`, `six_stage_lifecycle_rpc_hardening`) and all three
+  tables, four RPCs and `delivered_*` columns were verified live (5 Cartona orders in `loading`).
+  Restored the SQL files to the repo as additive/idempotent `0062`–`0065` (0059–0061 are now HR
+  migrations); no remote re-apply needed.
+- Frontend: restored `OrderLifecycleBoardTab.tsx`, `DeliveryOutcomeModal.tsx`,
+  `loadingSheetPrint.ts`, `useOrderLifecycle.ts`; re-applied lifecycle edits to `Sheet.tsx`
+  (manager-only `order_lifecycle` + role guard), `useInvoices.ts`, `MarketplaceImportModal.tsx`,
+  `marketplaceImport.ts` (keeping exported `pickDefaultRepId`); additively merged types into the
+  current HR-generated `src/shared/types/supabase.ts`.
+- Docs: `AGENTS.md`, `docs/workflows/TRACKS.md`, `docs/KNOWN_ISSUES.md`, `PLAN.md`, `LOG.md`
+  updated to 0001–0065 applied / next 0066; deferred avg-cost and KPI route-COGS follow-ups
+  re-logged for migration `0066` with its own checkpoint.
+- Verification Gate: `npm run typecheck` PASS; `npm run lint` PASS (pre-existing warning only);
+  `npm run build` PASS. Reviewer history carried forward: final verdict PASS WITH NOTES with all
+  scoped majors/minors fixed (orig. 0062 + frontend); no blockers.
+
 ## 2026-12-09 - Internal username auth + manager-only staff provisioning
 - Track: migration → feature → bugfix/refactor → docs (checkpoint approved).
 - DB: added additive/idempotent `supabase/migrations/0058_internal_username_auth.sql`.
