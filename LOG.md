@@ -1,5 +1,15 @@
 ﻿# LOG
 
+## 2026-12-27 - Merge lifecycle board into Cartona invoices screen
+- Track: feature (plan checkpoint approved). No DB/type changes.
+- `OrderLifecycleBoardTab.tsx`: added `embedded` prop to omit the outer `app-page` wrapper and
+  duplicate `PageHeader` when rendered inside Cartona.
+- `CartonaTab.tsx`: added a 4th manager-only sub-tab `دورة الطلبات` (`canManageLifecycle`),
+  rendering the 6-stage board with its own live stage counts; badge omitted for that sub-tab.
+- `Sheet.tsx`: removed the standalone `order_lifecycle` manager tab (nav, labels, render) and
+  passes `canManageLifecycle={isManager}` to `CartonaTab`; role guard on `setActiveTab` kept.
+- Existing `نقدي` / `آجل` / `فواتير ذات خصومات` sub-tabs and defaults unchanged.
+
 ## 2026-12-27 - Re-land six-stage marketplace delivery lifecycle + rep custody ledger
 - Track: feature (plan checkpoint approved). Reverts the earlier code-only revert `64f7f21`
   by restoring the reviewed lifecycle implementation on top of current `main`.

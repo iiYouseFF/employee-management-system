@@ -25,12 +25,13 @@ import {
 } from '@/features/sales/useInvoices'
 import CashTab, { CashInvoiceModal } from '@/features/sales/CashTab'
 import CreditTab, { CreditInvoiceModal } from '@/features/sales/CreditTab'
+import OrderLifecycleBoardTab from '@/features/sales/OrderLifecycleBoardTab'
 import InvoiceDetailsModal from '@/features/sales/InvoiceDetailsModal'
 import PostSaveInvoicePrintPrompt from '@/features/sales/PostSaveInvoicePrintPrompt'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import PayCreditInvoiceButton from '@/features/payments/PayCreditInvoiceButton'
 
-type CartonaSubTab = 'cash' | 'credit' | 'discounted'
+type CartonaSubTab = 'cash' | 'credit' | 'discounted' | 'lifecycle'
 
 interface DiscountedCartonaInvoice {
   key: string
@@ -57,6 +58,7 @@ interface CartonaTabProps {
   canViewCredit: boolean
   canCreateCash: boolean
   canCreateCredit: boolean
+  canManageLifecycle: boolean
 }
 
 const formatDate = (value?: string | null) =>
@@ -70,7 +72,7 @@ function DiscountedCartonaSection({
   canViewCredit,
   canCreateCash,
   canCreateCredit,
-}: CartonaTabProps) {
+}: Omit<CartonaTabProps, 'canManageLifecycle'>) {
   const { data: cashRaw = [], isLoading: cashLoading, error: cashError } = useCashInvoices(repFilter, { enabled: canViewCash })
   const { data: creditRaw = [], isLoading: creditLoading, error: creditError } = useCreditInvoices(repFilter, { enabled: canViewCredit })
   const { data: allCreditInvoices = [] } = useCreditInvoices(undefined, { enabled: canCreateCredit })
@@ -719,7 +721,7 @@ function DiscountedCartonaSection({
 }
 
 export default function CartonaTab(props: CartonaTabProps) {
-  const { repFilter, reps, showToast, canViewCash, canViewCredit, canCreateCash, canCreateCredit } = props
+  const { repFilter, reps, showToast, canViewCash, canViewCredit, canCreateCash, canCreateCredit, canManageLifecycle } = props
   const { data: cashRaw = [] } = useCashInvoices(repFilter, { enabled: canViewCash })
   const { data: creditRaw = [] } = useCreditInvoices(repFilter, { enabled: canViewCredit })
 
@@ -744,14 +746,16 @@ export default function CartonaTab(props: CartonaTabProps) {
   }, [cashRaw, creditRaw, canViewCash, canViewCredit])
 
   const availableTabs = useMemo(() => {
-    const tabs: { id: CartonaSubTab; label: string; count: number }[] = []
+    const tabs: { id: CartonaSubTab; label: string; count?: number }[] = []
     if (canViewCash) tabs.push({ id: 'cash', label: 'نقدي', count: counts.cash })
     if (canViewCredit) tabs.push({ id: 'credit', label: 'آجل', count: counts.credit })
     if (canViewCash || canViewCredit) {
       tabs.push({ id: 'discounted', label: 'فواتير ذات خصومات', count: counts.discounted })
     }
+    // Manager-only: the 6-stage delivery/custody board carries its own live counts.
+    if (canManageLifecycle) tabs.push({ id: 'lifecycle', label: 'دورة الطلبات' })
     return tabs
-  }, [canViewCash, canViewCredit, counts])
+  }, [canViewCash, canViewCredit, counts, canManageLifecycle])
 
   const activeSubTab = availableTabs.some((t) => t.id === subTabState)
     ? subTabState
@@ -761,7 +765,7 @@ export default function CartonaTab(props: CartonaTabProps) {
     <div className="app-page space-y-5">
       <PageHeader
         title="فواتير كرتونة"
-        subtitle="إدارة طلبات وفواتير منصة كرتونة (نقدي، آجل، وفواتير ذات خصومات) مع الاستيراد المباشر."
+        subtitle={`إدارة طلبات وفواتير منصة كرتونة (نقدي، آجل، خصومات${canManageLifecycle ? '، ودورة تسليم الطلبات' : ''}) مع الاستيراد المباشر.`}
         count={`${counts.cash + counts.credit} فاتورة`}
       />
 
@@ -780,13 +784,15 @@ export default function CartonaTab(props: CartonaTabProps) {
               }`}
             >
               <span>{tab.label}</span>
-              <span
-                className={`inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-num font-extrabold tabular-nums ${
-                  active ? 'bg-white/20 text-white' : 'bg-white text-slate-700'
-                }`}
-              >
-                {tab.count}
-              </span>
+              {tab.count !== undefined && (
+                <span
+                  className={`inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-num font-extrabold tabular-nums ${
+                    active ? 'bg-white/20 text-white' : 'bg-white text-slate-700'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              )}
             </button>
           )
         })}
@@ -823,6 +829,15 @@ export default function CartonaTab(props: CartonaTabProps) {
           canViewCredit={canViewCredit}
           canCreateCash={canCreateCash}
           canCreateCredit={canCreateCredit}
+        />
+      )}
+
+      {activeSubTab === 'lifecycle' && canManageLifecycle && (
+        <OrderLifecycleBoardTab
+          repFilter={repFilter}
+          reps={reps}
+          showToast={showToast}
+          embedded
         />
       )}
     </div>

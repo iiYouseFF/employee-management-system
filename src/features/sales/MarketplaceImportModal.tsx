@@ -599,7 +599,7 @@ export default function MarketplaceImportModal({
             تم حفظ <span className="num text-emerald-700">{result.saved}</span> طلب في مرحلة التجهيز بنجاح
             {result.failed > 0 && <> — تعذّر حفظ <span className="num text-rose-600">{result.failed}</span></>}
           </p>
-          <p className="text-xs text-slate-500">ستظهر الطلبات في «دورة طلبات المنصات» لبدء التحميل والتسليم. لم تُمس المخزون أو الفواتير بعد.</p>
+          <p className="text-xs text-slate-500">ستظهر الطلبات في «فواتير كرتونة ← دورة الطلبات» (للمدير) لبدء التحميل والتسليم. لم تُمس المخزون أو الفواتير بعد.</p>
           {result.errors.length > 0 && (
             <div className="max-h-56 space-y-1.5 overflow-auto rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-start">
               <p className="text-xs font-bold text-rose-800">سبب فشل كل طلب:</p>

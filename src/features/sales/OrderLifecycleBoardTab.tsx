@@ -49,10 +49,12 @@ export default function OrderLifecycleBoardTab({
   repFilter,
   reps,
   showToast,
+  embedded = false,
 }: {
   repFilter: string
   reps: { id: string; name: string }[]
   showToast: (message: string) => void
+  embedded?: boolean
 }) {
   const { data: orders = [], isLoading, error } = useMarketplaceOrders()
   const { data: products = [] } = useProducts()
@@ -319,12 +321,14 @@ export default function OrderLifecycleBoardTab({
   }
 
   return (
-    <div className="app-page space-y-5">
-      <PageHeader
-        title="دورة طلبات المنصات"
-        subtitle="مسار صارم من التجهيز حتى الترحيل المحاسبي: تجهيز ← تحميل السيارة ← تسليم ← نتيجة ← عهدة ← ترحيل."
-        count={`${orders.length} طلب`}
-      />
+    <div className={embedded ? 'space-y-5' : 'app-page space-y-5'}>
+      {!embedded && (
+        <PageHeader
+          title="دورة طلبات المنصات"
+          subtitle="مسار صارم من التجهيز حتى الترحيل المحاسبي: تجهيز ← تحميل السيارة ← تسليم ← نتيجة ← عهدة ← ترحيل."
+          count={`${orders.length} طلب`}
+        />
+      )}
 
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         {ORDER_STAGES.map((stage, index) => {

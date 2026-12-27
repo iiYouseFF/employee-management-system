@@ -631,7 +631,7 @@ These four files are additive/idempotent; no remote re-apply is needed. Five Car
 imported on 2026-12-12 are currently in `loading` and are untouched by this restore.
 
 ## Frontend
-- `OrderLifecycleBoardTab.tsx` (manager-only `order_lifecycle` tab in `Sheet.tsx`): 6 stage tabs
+- `OrderLifecycleBoardTab.tsx` (manager-only `دورة الطلبات` sub-tab inside `CartonaTab.tsx`, `embedded`): 6 stage tabs
   with live counts, rep filter, visible-row selection, assign → loading, start delivery,
   loading sheet print (`إذن تحميل السيارة`), outcome modal, custody handover/balances, posting.
 - `DeliveryOutcomeModal.tsx`, `loadingSheetPrint.ts`, `useOrderLifecycle.ts`: per-line delivered
@@ -645,6 +645,8 @@ imported on 2026-12-12 are currently in `loading` and are untouched by this rest
 - [x] DB parity: 3 tables, RLS, 4 hardened RPCs and delivered columns verified live
 - [x] Importer saves `preparing` orders with lines, discount, due date and notes; duplicates blocked
 - [x] 6 board tabs with accurate live counts (including the 5 existing `loading` orders)
+- [x] Board merged into `CartonaTab` as a manager-only sub-tab; standalone `order_lifecycle`
+      main tab removed from `Sheet.tsx`
 - [x] Loading sheet print, outcome editor + payment split, custody ledger, accountant posting
 - [x] Verification Gate: typecheck PASS; lint PASS (pre-existing warnings only); build PASS
 - [x] Reviewer history: rounds 1–2 FAIL fixed via orig. 0060/0061 + frontend; final reviewer
