@@ -1,27 +1,20 @@
 import { useMemo, useState } from 'react'
 import { formatNumber, getTodayISO } from '@/shared/lib/format'
 import { MobileCard, MobileCardRow, MobileCardsGrid } from '@/shared/ui/MobileCards'
-import type { AttendanceLogRow, AttendanceStatus, EmployeeRow } from './hr.types'
+import { ATTENDANCE_STATUS_LABELS, type AttendanceLogRow, type AttendanceStatus, type EmployeeRow } from './hr.types'
 import { useAttendanceLogs, useEmployees, useUpsertAttendance, type UpsertAttendanceInput } from './useHr'
 
 interface AttendanceSectionProps {
   showToast: (message: string) => void
+  onSelectEmployee: (employeeId: string) => void
 }
 
 interface DraftRow {
   status: AttendanceStatus
+  has_sahra: boolean
   check_in_time: string
   check_out_time: string
-  overtime_hours: string
-  late_minutes: string
   notes: string
-}
-
-const STATUS_LABELS: Record<AttendanceStatus, string> = {
-  present: 'حاضر',
-  late: 'متأخر',
-  absent: 'غائب',
-  excused: 'إجازة',
 }
 
 function nowHHMM(): string {
@@ -29,45 +22,10 @@ function nowHHMM(): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-function parseMinutes(hhmm: string | null | undefined): number | null {
-  if (!hhmm) return null
-  const [h, m] = hhmm.split(':').map(Number)
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return null
-  return h * 60 + m
-}
-
-function calcWorkedAndOvertime(
-  checkIn: string,
-  checkOut: string,
-  shiftStart: string,
-  shiftEnd: string
-): { workedHours: number; overtimeHours: number; lateMinutes: number } {
-  const inMin = parseMinutes(checkIn)
-  const outMin = parseMinutes(checkOut)
-  const sStart = parseMinutes(shiftStart) ?? 9 * 60
-  const sEnd = parseMinutes(shiftEnd) ?? 17 * 60
-
-  const lateMinutes = inMin !== null && inMin > sStart ? inMin - sStart : 0
-
-  if (inMin === null || outMin === null || outMin <= inMin) {
-    return { workedHours: 0, overtimeHours: 0, lateMinutes }
-  }
-
-  const workedMin = outMin - inMin
-  const shiftMin = Math.max(60, sEnd - sStart)
-  const overtimeMin = Math.max(0, workedMin - shiftMin)
-
-  return {
-    workedHours: Math.round((workedMin / 60) * 100) / 100,
-    overtimeHours: Math.round((overtimeMin / 60) * 100) / 100,
-    lateMinutes,
-  }
-}
-
-export default function AttendanceSection({ showToast }: AttendanceSectionProps) {
+export default function AttendanceSection({ showToast, onSelectEmployee }: AttendanceSectionProps) {
   const [workDate, setWorkDate] = useState(() => getTodayISO())
   const { data: employees = [], isLoading: empLoading } = useEmployees()
-  const { data: logs = [], isLoading: logsLoading, isError } = useAttendanceLogs(workDate)
+  const { data: logs = [], isLoading: logsLoading, isError, refetch } = useAttendanceLogs(workDate)
   const upsertAttendance = useUpsertAttendance(workDate)
 
   const [drafts, setDrafts] = useState<Record<string, DraftRow>>({})
@@ -87,19 +45,17 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
     if (existing) {
       return {
         status: existing.status,
+        has_sahra: Boolean(existing.has_sahra),
         check_in_time: existing.check_in_time ? existing.check_in_time.slice(0, 5) : '',
         check_out_time: existing.check_out_time ? existing.check_out_time.slice(0, 5) : '',
-        overtime_hours: String(existing.overtime_hours ?? 0),
-        late_minutes: String(existing.late_minutes ?? 0),
         notes: existing.notes || '',
       }
     }
     return {
       status: 'present',
+      has_sahra: false,
       check_in_time: '',
       check_out_time: '',
-      overtime_hours: '0',
-      late_minutes: '0',
       notes: '',
     }
   }
@@ -107,28 +63,37 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
   const updateRow = (emp: EmployeeRow, patch: Partial<DraftRow>) => {
     const key = `${workDate}:${emp.id}`
     const current = getRow(emp)
-    const next = { ...current, ...patch }
-    if (patch.check_in_time !== undefined || patch.check_out_time !== undefined) {
-      const calc = calcWorkedAndOvertime(
-        next.check_in_time,
-        next.check_out_time,
-        emp.shift_start,
-        emp.shift_end
-      )
-      next.overtime_hours = String(calc.overtimeHours)
-      next.late_minutes = String(calc.lateMinutes)
+    const next: DraftRow = { ...current, ...patch }
+    if (patch.status === 'absent' || patch.status === 'excused') {
+      next.has_sahra = false
     }
     setDrafts((prev) => ({ ...prev, [key]: next }))
   }
+
+  const dayStats = useMemo(() => {
+    let present = 0
+    let absent = 0
+    let sahra = 0
+    for (const emp of activeEmployees) {
+      const r = drafts[`${workDate}:${emp.id}`]
+      const existing = logByEmp.get(emp.id)
+      const status = r ? r.status : existing?.status
+      const hasSahra = r ? r.has_sahra : Boolean(existing?.has_sahra)
+      if (status === 'present' || status === 'late') present += 1
+      if (status === 'absent') absent += 1
+      if (hasSahra) sahra += 1
+    }
+    return { present, absent, sahra }
+  }, [activeEmployees, drafts, logByEmp, workDate])
 
   const toPayload = (emp: EmployeeRow, row: DraftRow): UpsertAttendanceInput => ({
     employee_id: emp.id,
     work_date: workDate,
     status: row.status,
+    has_sahra: row.has_sahra,
     check_in_time: row.check_in_time ? `${row.check_in_time}:00` : null,
     check_out_time: row.check_out_time ? `${row.check_out_time}:00` : null,
-    overtime_hours: Number(row.overtime_hours || 0),
-    late_minutes: Number(row.late_minutes || 0),
+    late_minutes: 0,
     notes: row.notes || null,
   })
 
@@ -145,16 +110,9 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
     const nextDrafts: Record<string, DraftRow> = { ...drafts }
     for (const emp of activeEmployees) {
       const current = getRow(emp)
-      const checkIn = current.check_in_time || emp.shift_start.slice(0, 5)
-      const checkOut = current.check_out_time || emp.shift_end.slice(0, 5)
-      const calc = calcWorkedAndOvertime(checkIn, checkOut, emp.shift_start, emp.shift_end)
       nextDrafts[`${workDate}:${emp.id}`] = {
         ...current,
         status: 'present',
-        check_in_time: checkIn,
-        check_out_time: checkOut,
-        overtime_hours: String(calc.overtimeHours),
-        late_minutes: String(calc.lateMinutes),
       }
     }
     setDrafts(nextDrafts)
@@ -175,17 +133,30 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-        <div className="flex items-center gap-2">
-          <label htmlFor="att-work-date" className="text-xs font-extrabold text-slate-700">
-            التاريخ:
-          </label>
-          <input
-            id="att-work-date"
-            type="date"
-            value={workDate}
-            onChange={(e) => setWorkDate(e.target.value)}
-            className="app-input w-auto py-1.5 text-xs font-bold"
-          />
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label htmlFor="att-work-date" className="text-xs font-extrabold text-slate-700">
+              التاريخ:
+            </label>
+            <input
+              id="att-work-date"
+              type="date"
+              value={workDate}
+              onChange={(e) => setWorkDate(e.target.value)}
+              className="app-input w-auto py-1.5 text-xs font-bold"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+            <span className="rounded-full bg-emerald-100 text-emerald-800 px-2.5 py-1">
+              حضور: {formatNumber(dayStats.present)}
+            </span>
+            <span className="rounded-full bg-rose-100 text-rose-800 px-2.5 py-1">
+              غياب: {formatNumber(dayStats.absent)}
+            </span>
+            <span className="rounded-full bg-indigo-100 text-indigo-800 px-2.5 py-1">
+              🌙 سهرات اليوم: {formatNumber(dayStats.sahra)}
+            </span>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -194,7 +165,7 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
             disabled={!activeEmployees.length}
             className="app-btn app-btn-sm border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
           >
-            تسجيل حضور للجميع
+            تحضير الجميع
           </button>
           <button
             type="button"
@@ -212,8 +183,11 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
       )}
 
       {!isLoading && isError && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-          تعذر تحميل بيانات الحضور. تأكد من تطبيق الترحيل الخاص بشؤون الموظفين.
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 flex items-center justify-between gap-3 text-sm text-rose-800">
+          <span>تعذر تحميل بيانات الحضور.</span>
+          <button type="button" onClick={() => void refetch()} className="app-btn app-btn-sm app-btn-ghost">
+            إعادة المحاولة
+          </button>
         </div>
       )}
 
@@ -225,32 +199,33 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
 
       {!isLoading && !isError && activeEmployees.length > 0 && (
         <>
-          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200">
+          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 bg-white">
             <table className="app-table w-full text-xs">
               <thead>
                 <tr>
                   <th>الموظف</th>
                   <th>الحالة</th>
-                  <th>وقت الحضور</th>
-                  <th>وقت الانصراف</th>
-                  <th>ساعات العمل / الإضافي</th>
+                  <th>سهرة (بدون تسعير)</th>
+                  <th>حضور / انصراف (اختياري)</th>
+                  <th>ملاحظات</th>
                   <th>إجراء</th>
                 </tr>
               </thead>
               <tbody>
                 {activeEmployees.map((emp) => {
                   const row = getRow(emp)
-                  const calc = calcWorkedAndOvertime(
-                    row.check_in_time,
-                    row.check_out_time,
-                    emp.shift_start,
-                    emp.shift_end
-                  )
                   const saved = logByEmp.has(emp.id)
+                  const sahraDisabled = row.status === 'absent' || row.status === 'excused'
                   return (
-                    <tr key={emp.id}>
+                    <tr key={emp.id} className={row.status === 'absent' ? 'bg-rose-50/30' : row.has_sahra ? 'bg-indigo-50/25' : undefined}>
                       <td>
-                        <div className="font-bold text-slate-900">{emp.full_name}</div>
+                        <button
+                          type="button"
+                          onClick={() => onSelectEmployee(emp.id)}
+                          className="font-extrabold text-[#1a4971] hover:underline text-start"
+                        >
+                          {emp.full_name}
+                        </button>
                         <div className="text-[11px] text-slate-500">{emp.job_title}</div>
                       </td>
                       <td>
@@ -259,58 +234,59 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
                           onChange={(e) => updateRow(emp, { status: e.target.value as AttendanceStatus })}
                           className="app-select py-1.5 text-xs"
                         >
-                          {(Object.keys(STATUS_LABELS) as AttendanceStatus[]).map((k) => (
+                          {(Object.keys(ATTENDANCE_STATUS_LABELS) as AttendanceStatus[]).map((k) => (
                             <option key={k} value={k}>
-                              {STATUS_LABELS[k]}
+                              {ATTENDANCE_STATUS_LABELS[k]}
                             </option>
                           ))}
                         </select>
                       </td>
                       <td>
-                        <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={sahraDisabled}
+                          onClick={() => updateRow(emp, { has_sahra: !row.has_sahra })}
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-extrabold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                            row.has_sahra
+                              ? 'border-indigo-400 bg-indigo-600 text-white shadow-sm'
+                              : 'border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:text-indigo-700'
+                          }`}
+                        >
+                          <span>{row.has_sahra ? '✓ 🌙 سهرة' : '🌙 تسجيل سهرة'}</span>
+                        </button>
+                      </td>
+                      <td>
+                        <div className="flex items-center gap-1.5">
                           <input
                             type="time"
                             value={row.check_in_time}
                             onChange={(e) => updateRow(emp, { check_in_time: e.target.value })}
-                            className="app-input w-28 py-1 text-xs"
+                            className="app-input w-24 py-1 text-xs"
                           />
                           <button
                             type="button"
                             onClick={() => updateRow(emp, { check_in_time: nowHHMM() })}
-                            className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-200"
+                            className="rounded-lg border border-slate-200 bg-slate-100 px-1.5 py-1 text-[10px] font-bold text-slate-700 hover:bg-slate-200"
                           >
                             الآن
                           </button>
-                        </div>
-                      </td>
-                      <td>
-                        <div className="flex items-center gap-1">
+                          <span className="text-slate-300">|</span>
                           <input
                             type="time"
                             value={row.check_out_time}
                             onChange={(e) => updateRow(emp, { check_out_time: e.target.value })}
-                            className="app-input w-28 py-1 text-xs"
+                            className="app-input w-24 py-1 text-xs"
                           />
-                          <button
-                            type="button"
-                            onClick={() => updateRow(emp, { check_out_time: nowHHMM() })}
-                            className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-200"
-                          >
-                            الآن
-                          </button>
                         </div>
                       </td>
                       <td>
-                        <div className="flex flex-wrap items-center gap-1.5 font-num tabular-nums">
-                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-700">
-                            {formatNumber(calc.workedHours)} س
-                          </span>
-                          {Number(row.overtime_hours) > 0 && (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                              +{formatNumber(Number(row.overtime_hours))} إضافي
-                            </span>
-                          )}
-                        </div>
+                        <input
+                          type="text"
+                          value={row.notes}
+                          onChange={(e) => updateRow(emp, { notes: e.target.value })}
+                          placeholder="ملاحظة..."
+                          className="app-input w-36 py-1 text-xs"
+                        />
                       </td>
                       <td>
                         <button
@@ -337,17 +313,18 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
             <MobileCardsGrid>
               {activeEmployees.map((emp) => {
                 const row = getRow(emp)
-                const calc = calcWorkedAndOvertime(
-                  row.check_in_time,
-                  row.check_out_time,
-                  emp.shift_start,
-                  emp.shift_end
-                )
+                const sahraDisabled = row.status === 'absent' || row.status === 'excused'
                 return (
                   <MobileCard key={emp.id}>
                     <div className="flex items-center justify-between gap-2">
                       <div>
-                        <p className="font-extrabold text-slate-900 text-sm">{emp.full_name}</p>
+                        <button
+                          type="button"
+                          onClick={() => onSelectEmployee(emp.id)}
+                          className="font-extrabold text-[#1a4971] hover:underline text-sm text-start"
+                        >
+                          {emp.full_name}
+                        </button>
                         <p className="text-xs text-slate-500">{emp.job_title}</p>
                       </div>
                       <select
@@ -355,57 +332,43 @@ export default function AttendanceSection({ showToast }: AttendanceSectionProps)
                         onChange={(e) => updateRow(emp, { status: e.target.value as AttendanceStatus })}
                         className="app-select w-auto py-1 text-xs"
                       >
-                        {(Object.keys(STATUS_LABELS) as AttendanceStatus[]).map((k) => (
+                        {(Object.keys(ATTENDANCE_STATUS_LABELS) as AttendanceStatus[]).map((k) => (
                           <option key={k} value={k}>
-                            {STATUS_LABELS[k]}
+                            {ATTENDANCE_STATUS_LABELS[k]}
                           </option>
                         ))}
                       </select>
                     </div>
                     <MobileCardRow
-                      label="الحضور"
+                      label="سهرة اليوم"
                       value={
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="time"
-                            value={row.check_in_time}
-                            onChange={(e) => updateRow(emp, { check_in_time: e.target.value })}
-                            className="app-input w-28 py-1 text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => updateRow(emp, { check_in_time: nowHHMM() })}
-                            className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-bold"
-                          >
-                            الآن
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          disabled={sahraDisabled}
+                          onClick={() => updateRow(emp, { has_sahra: !row.has_sahra })}
+                          className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-extrabold disabled:opacity-40 ${
+                            row.has_sahra
+                              ? 'border-indigo-400 bg-indigo-600 text-white'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          {row.has_sahra ? '✓ 🌙 سهرة' : '🌙 تسجيل سهرة'}
+                        </button>
                       }
                     />
                     <MobileCardRow
-                      label="الانصراف"
+                      label="ملاحظة"
                       value={
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="time"
-                            value={row.check_out_time}
-                            onChange={(e) => updateRow(emp, { check_out_time: e.target.value })}
-                            className="app-input w-28 py-1 text-xs"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => updateRow(emp, { check_out_time: nowHHMM() })}
-                            className="rounded-lg border border-slate-200 bg-slate-100 px-2 py-1 text-[11px] font-bold"
-                          >
-                            الآن
-                          </button>
-                        </div>
+                        <input
+                          type="text"
+                          value={row.notes}
+                          onChange={(e) => updateRow(emp, { notes: e.target.value })}
+                          placeholder="اختياري..."
+                          className="app-input w-40 py-1 text-xs"
+                        />
                       }
                     />
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                      <span className="text-xs font-bold text-slate-600 font-num tabular-nums">
-                        العمل: {formatNumber(calc.workedHours)} س • إضافي: {formatNumber(Number(row.overtime_hours))} س
-                      </span>
+                    <div className="flex justify-end pt-2 border-t border-slate-100">
                       <button
                         type="button"
                         onClick={() => void handleSaveOne(emp)}

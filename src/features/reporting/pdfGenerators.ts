@@ -1369,7 +1369,8 @@ export interface SalarySlipPdfInput {
   presentDays: number
   absentDays: number
   lateDays: number
-  totalOvertimeHours: number
+  totalOvertimeHours?: number
+  sahraCount?: number
   baseSalary: number
   overtimeTotal: number
   bonusesTotal: number
@@ -1391,7 +1392,8 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
     presentDays,
     absentDays,
     lateDays,
-    totalOvertimeHours,
+    sahraCount,
+    totalOvertimeHours = 0,
     baseSalary,
     overtimeTotal,
     bonusesTotal,
@@ -1401,6 +1403,7 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
     netSalary,
     dir = 'rtl',
   } = input
+  const sahraDisplay = sahraCount ?? totalOvertimeHours
 
   const bodyHtml = `
     <section class="pdf-section">
@@ -1412,7 +1415,7 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
               <th class="num">أيام الحضور</th>
               <th class="num">أيام الغياب</th>
               <th class="num">مرات التأخير</th>
-              <th class="num">ساعات الإضافي</th>
+              <th class="num">عدد السهرات</th>
             </tr>
           </thead>
           <tbody>
@@ -1420,7 +1423,7 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
               <td class="num">${esc(formatNumber(presentDays))}</td>
               <td class="num">${esc(formatNumber(absentDays))}</td>
               <td class="num">${esc(formatNumber(lateDays))}</td>
-              <td class="num">${esc(formatNumber(totalOvertimeHours))} س</td>
+              <td class="num">${esc(formatNumber(sahraDisplay))} سهرة</td>
             </tr>
           </tbody>
         </table>
@@ -1438,7 +1441,7 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
           </thead>
           <tbody>
             <tr><td>الراتب الأساسي</td><td class="num">${esc(formatNumber(baseSalary))} ج.م</td></tr>
-            <tr><td>بدل ساعات إضافية</td><td class="num">+ ${esc(formatNumber(overtimeTotal))} ج.م</td></tr>
+            ${overtimeTotal > 0 ? `<tr><td>تسوية إضافي سابقة</td><td class="num">+ ${esc(formatNumber(overtimeTotal))} ج.م</td></tr>` : ''}
             <tr><td>المكافآت</td><td class="num">+ ${esc(formatNumber(bonusesTotal))} ج.م</td></tr>
             <tr><td>الخصومات</td><td class="num">- ${esc(formatNumber(deductionsTotal))} ج.م</td></tr>
             <tr><td>قسط السُلفة (الرصيد المتبقي: ${esc(formatNumber(activeLoanBalance))} ج.م)</td><td class="num">- ${esc(formatNumber(suggestedLoanDeduction))} ج.م</td></tr>

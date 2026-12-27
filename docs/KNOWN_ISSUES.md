@@ -3,7 +3,16 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0059_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0061_…` or later, never edit applied files)
+
+**Status (2026-12-27):** migrations through `0060_hr_rpc_revoke_anon` are applied on the
+remote project (`pswyzpadnicjwdqgwwtd`), including the `six_stage_delivery_custody_lifecycle` series
+from 2026-12-12. `0059` added 10 employee profile columns to `public.employees`, count-based
+`has_sahra` (`سهرات`) to `public.attendance_logs`, the per-employee `public.employee_payroll_payouts`
+table with RLS + audit trigger, `public.monthly_payroll_summary_v2(int, int)` (count-based سهرات +
+paid status), and atomic `public.settle_monthly_payroll(int, int, date, text, text)`. `0060`
+explicitly revoked `anon` EXECUTE privileges on all three payroll RPCs (`monthly_payroll_summary`,
+`monthly_payroll_summary_v2`, `settle_monthly_payroll`). **The next free remote number is `0061`.**
 
 **Status (2026-12-02):** migrations through `0051_fix_credit_limit_lookup` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now

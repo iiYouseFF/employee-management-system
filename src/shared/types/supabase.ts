@@ -83,6 +83,7 @@ export type Database = {
           check_out_time: string | null
           created_at: string
           employee_id: string
+          has_sahra: boolean
           id: string
           late_minutes: number
           notes: string | null
@@ -96,6 +97,7 @@ export type Database = {
           check_out_time?: string | null
           created_at?: string
           employee_id: string
+          has_sahra?: boolean
           id?: string
           late_minutes?: number
           notes?: string | null
@@ -109,6 +111,7 @@ export type Database = {
           check_out_time?: string | null
           created_at?: string
           employee_id?: string
+          has_sahra?: boolean
           id?: string
           late_minutes?: number
           notes?: string | null
@@ -481,48 +484,174 @@ export type Database = {
           },
         ]
       }
+      employee_payroll_payouts: {
+        Row: {
+          absent_days: number
+          base_salary: number
+          bonuses_total: number
+          created_at: string
+          created_by: string | null
+          deductions_total: number
+          employee_id: string
+          excused_days: number
+          expense_id: string | null
+          id: string
+          late_days: number
+          late_minutes: number
+          loan_deduction: number
+          net_paid: number
+          notes: string | null
+          overtime_hours: number
+          overtime_total: number
+          owner_id: string
+          pay_month: number
+          pay_year: number
+          payment_date: string
+          payment_method: string
+          present_days: number
+          sahra_count: number
+        }
+        Insert: {
+          absent_days?: number
+          base_salary?: number
+          bonuses_total?: number
+          created_at?: string
+          created_by?: string | null
+          deductions_total?: number
+          employee_id: string
+          excused_days?: number
+          expense_id?: string | null
+          id?: string
+          late_days?: number
+          late_minutes?: number
+          loan_deduction?: number
+          net_paid?: number
+          notes?: string | null
+          overtime_hours?: number
+          overtime_total?: number
+          owner_id?: string
+          pay_month: number
+          pay_year: number
+          payment_date?: string
+          payment_method?: string
+          present_days?: number
+          sahra_count?: number
+        }
+        Update: {
+          absent_days?: number
+          base_salary?: number
+          bonuses_total?: number
+          created_at?: string
+          created_by?: string | null
+          deductions_total?: number
+          employee_id?: string
+          excused_days?: number
+          expense_id?: string | null
+          id?: string
+          late_days?: number
+          late_minutes?: number
+          loan_deduction?: number
+          net_paid?: number
+          notes?: string | null
+          overtime_hours?: number
+          overtime_total?: number
+          owner_id?: string
+          pay_month?: number
+          pay_year?: number
+          payment_date?: string
+          payment_method?: string
+          present_days?: number
+          sahra_count?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "employee_payroll_payouts_employee_id_fkey"
+            columns: ["employee_id"]
+            isOneToOne: false
+            referencedRelation: "employees"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "employee_payroll_payouts_expense_id_fkey"
+            columns: ["expense_id"]
+            isOneToOne: false
+            referencedRelation: "expenses"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       employees: {
         Row: {
+          address: string | null
           base_salary: number
           created_at: string
+          department: string | null
+          emergency_contact_name: string | null
+          emergency_contact_phone: string | null
+          employment_type: string
           full_name: string
+          hire_date: string | null
           id: string
           is_active: boolean
           job_title: string
+          national_id: string | null
+          notes: string | null
           overtime_hourly_rate: number
           owner_id: string
+          payment_method: string
           phone: string | null
           rep_id: string | null
           shift_end: string
           shift_start: string
+          termination_date: string | null
         }
         Insert: {
+          address?: string | null
           base_salary?: number
           created_at?: string
+          department?: string | null
+          emergency_contact_name?: string | null
+          emergency_contact_phone?: string | null
+          employment_type?: string
           full_name: string
+          hire_date?: string | null
           id?: string
           is_active?: boolean
           job_title?: string
+          national_id?: string | null
+          notes?: string | null
           overtime_hourly_rate?: number
           owner_id?: string
+          payment_method?: string
           phone?: string | null
           rep_id?: string | null
           shift_end?: string
           shift_start?: string
+          termination_date?: string | null
         }
         Update: {
+          address?: string | null
           base_salary?: number
           created_at?: string
+          department?: string | null
+          emergency_contact_name?: string | null
+          emergency_contact_phone?: string | null
+          employment_type?: string
           full_name?: string
+          hire_date?: string | null
           id?: string
           is_active?: boolean
           job_title?: string
+          national_id?: string | null
+          notes?: string | null
           overtime_hourly_rate?: number
           owner_id?: string
+          payment_method?: string
           phone?: string | null
           rep_id?: string | null
           shift_end?: string
           shift_start?: string
+          termination_date?: string | null
         }
         Relationships: [
           {
@@ -1632,6 +1761,47 @@ export type Database = {
           suggested_loan_deduction: number
           total_late_minutes: number
           total_overtime_hours: number
+        }[]
+      }
+      monthly_payroll_summary_v2: {
+        Args: { p_month: number; p_year: number }
+        Returns: {
+          absent_days: number
+          active_loan_balance: number
+          base_salary: number
+          bonuses_total: number
+          deductions_total: number
+          department: string
+          employee_id: string
+          excused_days: number
+          full_name: string
+          is_paid: boolean
+          job_title: string
+          late_days: number
+          net_salary: number
+          overtime_total: number
+          paid_amount: number
+          paid_date: string
+          payment_method: string
+          phone: string
+          present_days: number
+          sahra_count: number
+          suggested_loan_deduction: number
+          total_late_minutes: number
+        }[]
+      }
+      settle_monthly_payroll: {
+        Args: {
+          p_month: number
+          p_notes?: string
+          p_payment_method?: string
+          p_tx_date?: string
+          p_year: number
+        }
+        Returns: {
+          expense_id: string
+          settled_count: number
+          total_net_paid: number
         }[]
       }
       process_sales_return: {
