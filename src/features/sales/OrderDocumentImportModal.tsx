@@ -12,6 +12,7 @@ import {
   buildAliasUpsert,
   matchCustomer,
   matchProduct,
+  pickDefaultRepId,
   type CustomerLike,
   type InvoiceType,
   type SoldUnitType,
@@ -56,6 +57,10 @@ type OrderResolution = {
   autoCreateCustomer: boolean
   repId: string
   discountAmount: number
+  notes: string
+  dueDate: string
+  downPayment: number
+  invoiceType: InvoiceType
   include: boolean
   duplicate: boolean
   lines: LineResolution[]
@@ -362,7 +367,7 @@ export default function OrderDocumentImportModal({
     toPiastres(order.discountAmount) <= toPiastres(orderSubtotal(order))
 
   const resolveOrders = (extracted: ExtractedOrder[]) => {
-    const fallbackRep = defaultRepId || reps[0]?.id || ''
+    const fallbackRep = defaultRepId || pickDefaultRepId(reps)
     const stamp = Date.now().toString(36).toUpperCase()
     const resolved: OrderResolution[] = extracted.map((order, idx) => {
       const externalOrderId = (order.external_order_id || '').trim() || `IMG-${stamp}-${idx + 1}`
@@ -391,6 +396,10 @@ export default function OrderDocumentImportModal({
       }
 
       const needsConfirmation = lines.some((l) => l.matchType !== 'exact') || lines.length === 0
+      const parsedDiscount = Math.max(0, toFiniteNumber((order as any).discount_amount))
+      const parsedDownPayment = Math.max(0, toFiniteNumber((order as any).down_payment))
+      const hintRaw = String((order as any).payment_hint || (order as any).invoice_type || '').toLowerCase()
+      const inferredType: InvoiceType = hintRaw.includes('cash') || hintRaw.includes('نقد') ? 'cash' : hintRaw.includes('credit') || hintRaw.includes('اجل') ? 'credit' : invoiceType
       return {
         key: `${externalOrderId}-${idx}`,
         externalOrderId,
@@ -401,7 +410,11 @@ export default function OrderDocumentImportModal({
         customerId: customerMatch.type === 'existing' ? customerMatch.customer.id : '',
         autoCreateCustomer: customerMatch.type === 'new' && !!(customerName || phone),
         repId: fallbackRep,
-        discountAmount: 0,
+        discountAmount: parsedDiscount,
+        notes: String((order as any).notes || (order as any).comment || '').trim(),
+        dueDate: String((order as any).due_date || '').trim(),
+        downPayment: parsedDownPayment,
+        invoiceType: inferredType,
         include: !duplicate && !needsConfirmation && lines.length > 0,
         duplicate,
         lines,
@@ -548,23 +561,27 @@ export default function OrderDocumentImportModal({
         })
 
         const invoiceNo = `${platform.toUpperCase()}-${order.externalOrderId}`
+        const importedNotes = String(order.notes || '').trim()
+        const notes = [`استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'} (مستند)`, importedNotes].filter(Boolean).join(' — ')
         const baseInvoice: Record<string, unknown> = {
           date: order.date,
           invoice_no: invoiceNo,
           customer_id: customerId,
           rep_id: order.repId,
           item: '',
-          notes: `استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'} (مستند)`,
+          notes,
           status: 'confirmed',
           source_app: platform,
           external_order_id: order.externalOrderId,
           discount_amount: Math.max(0, Number(order.discountAmount) || 0),
         }
 
-        if (invoiceType === 'cash') {
+        if (order.invoiceType === 'cash') {
           await saveCash.mutateAsync({ invoice: baseInvoice, lines })
         } else {
-          await saveCredit.mutateAsync({ invoice: { ...baseInvoice, due_date: addDays(order.date, 15), paid: 0 }, lines })
+          const dueDate = order.dueDate || addDays(order.date, 15)
+          const paid = Math.max(0, Number(order.downPayment) || 0)
+          await saveCredit.mutateAsync({ invoice: { ...baseInvoice, due_date: dueDate, paid }, lines })
         }
         saved += 1
       } catch (e) {
@@ -808,6 +825,25 @@ export default function OrderDocumentImportModal({
                               dir="ltr"
                               placeholder="0.00"
                             />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">نوع الفاتورة</label>
+                            <select className="app-input text-xs" value={order.invoiceType} onChange={(e) => patchOrder(order.key, { invoiceType: e.target.value as InvoiceType })}>
+                              <option value="cash">نقدي</option>
+                              <option value="credit">آجل</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">تاريخ الاستحقاق / القسط</label>
+                            <input type="date" value={order.dueDate} onChange={(e) => patchOrder(order.key, { dueDate: e.target.value })} className="app-input text-xs" dir="ltr" />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">دفعة مقدمة (ج.م)</label>
+                            <input type="number" min={0} step="0.01" value={order.downPayment} onChange={(e) => patchOrder(order.key, { downPayment: Math.max(0, parseFloat(e.target.value) || 0) })} className="app-input text-xs font-mono" dir="ltr" placeholder="0.00" />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">ملاحظات الفاتورة</label>
+                            <input type="text" value={order.notes} onChange={(e) => patchOrder(order.key, { notes: e.target.value })} className="app-input text-xs" placeholder="ملاحظات / بيان..." />
                           </div>
                         </div>
 

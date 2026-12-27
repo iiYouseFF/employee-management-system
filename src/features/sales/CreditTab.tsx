@@ -31,10 +31,11 @@ import {
 } from '@/features/inventory/useInventory'
 import { useAuth } from '@/features/auth/useAuth'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
-import type { CustomerLike } from '@/features/sales/marketplaceImport'
+import { pickDefaultRepId, type CustomerLike } from '@/features/sales/marketplaceImport'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import { useSettings } from '@/features/settings/useSettings'
+import PayCreditInvoiceButton from '@/features/payments/PayCreditInvoiceButton'
 
 const MarketplaceImportModal = lazy(() => import('@/features/sales/MarketplaceImportModal'))
 const OrderDocumentImportModal = lazy(() => import('@/features/sales/OrderDocumentImportModal'))
@@ -473,7 +474,7 @@ export default function CreditTab({
   }
 
   const openNew = () => {
-    const defaultRep = repFilter !== 'all' ? repFilter : reps[0]?.id || ''
+    const defaultRep = repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)
     const today = getTodayISO()
     const isCartona = sourceFilter === 'cartona'
     setEditing({
@@ -827,6 +828,7 @@ export default function CreditTab({
                     >
                       {canExportPrint ? 'عرض / طباعة' : 'عرض'}
                     </button>
+                    <PayCreditInvoiceButton invoice={invoice} showToast={showToast} />
                     {!isReadOnly && (
                       <>
                         <button
@@ -962,6 +964,11 @@ export default function CreditTab({
               >
                 {canExportPrint ? 'عرض / طباعة' : 'عرض'}
               </button>
+              <PayCreditInvoiceButton
+                invoice={invoice}
+                showToast={showToast}
+                className="flex-1 py-1.5"
+              />
               {!isReadOnly && (
                 <>
                   <button
@@ -1031,7 +1038,7 @@ export default function CreditTab({
             customers={customers as unknown as CustomerLike[]}
             products={products}
             reps={reps}
-            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            defaultRepId={repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)}
             initialPlatform={sourceFilter ?? 'cartona'}
             initialType="credit"
             onClose={() => setImportModalOpen(false)}
@@ -1046,7 +1053,7 @@ export default function CreditTab({
             customers={customers as unknown as CustomerLike[]}
             products={products}
             reps={reps}
-            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            defaultRepId={repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)}
             initialPlatform={sourceFilter ?? 'cartona'}
             initialType="credit"
             onClose={() => setDocumentImportOpen(false)}

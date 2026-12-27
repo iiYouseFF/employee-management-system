@@ -28,6 +28,7 @@ import CreditTab, { CreditInvoiceModal } from '@/features/sales/CreditTab'
 import InvoiceDetailsModal from '@/features/sales/InvoiceDetailsModal'
 import PostSaveInvoicePrintPrompt from '@/features/sales/PostSaveInvoicePrintPrompt'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
+import PayCreditInvoiceButton from '@/features/payments/PayCreditInvoiceButton'
 
 type CartonaSubTab = 'cash' | 'credit' | 'discounted'
 
@@ -42,6 +43,7 @@ interface DiscountedCartonaInvoice {
   amount: number
   discount_amount: number
   subtotal_amount: number
+  remaining: number
   status: string | null
   created_at: string
   raw: Record<string, unknown>
@@ -118,6 +120,7 @@ function DiscountedCartonaSection({
           amount,
           discount_amount: discount,
           subtotal_amount: amount + discount,
+          remaining: 0,
           status: inv.status ? String(inv.status) : 'confirmed',
           created_at: String(inv.created_at || inv.date || ''),
           raw: inv,
@@ -142,6 +145,7 @@ function DiscountedCartonaSection({
           amount,
           discount_amount: discount,
           subtotal_amount: amount + discount,
+          remaining: Number(inv.remaining || 0),
           status: inv.status ? String(inv.status) : null,
           created_at: String(inv.created_at || inv.date || ''),
           raw: inv,
@@ -219,7 +223,7 @@ function DiscountedCartonaSection({
   }
 
   const openNewDiscountedCash = () => {
-    const defaultRep = repFilter !== 'all' ? repFilter : reps[0]?.id || ''
+    const defaultRep = repFilter !== 'all' ? repFilter : (reps.find((r) => { const n = (r.name || '').trim(); return n === 'كرتونة' || n === 'كرتونه' || n.toLowerCase().includes('cartona'); })?.id || reps[0]?.id || '')
     setEditingCash({
       date: getTodayISO(),
       invoice_no: `CARTONA-${Date.now().toString().slice(-6)}`,
@@ -233,7 +237,7 @@ function DiscountedCartonaSection({
   }
 
   const openNewDiscountedCredit = () => {
-    const defaultRep = repFilter !== 'all' ? repFilter : reps[0]?.id || ''
+    const defaultRep = repFilter !== 'all' ? repFilter : (reps.find((r) => { const n = (r.name || '').trim(); return n === 'كرتونة' || n === 'كرتونه' || n.toLowerCase().includes('cartona'); })?.id || reps[0]?.id || '')
     const today = getTodayISO()
     setEditingCredit({
       date: today,
@@ -493,6 +497,9 @@ function DiscountedCartonaSection({
                             >
                               {canExportPrint ? 'عرض / طباعة' : 'عرض'}
                             </button>
+                            {row.invoiceType === 'credit' && (
+                              <PayCreditInvoiceButton invoice={row} showToast={showToast} />
+                            )}
                             {editable && (
                               <>
                                 <button
@@ -604,6 +611,13 @@ function DiscountedCartonaSection({
                       >
                         {canExportPrint ? 'عرض / طباعة' : 'عرض'}
                       </button>
+                      {row.invoiceType === 'credit' && (
+                        <PayCreditInvoiceButton
+                          invoice={row}
+                          showToast={showToast}
+                          className="flex-1 py-1.5"
+                        />
+                      )}
                       {editable && (
                         <>
                           <button

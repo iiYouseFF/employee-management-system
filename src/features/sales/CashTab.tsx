@@ -35,7 +35,7 @@ import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import { useSettings } from '@/features/settings/useSettings'
 
-import type { CustomerLike } from '@/features/sales/marketplaceImport'
+import { pickDefaultRepId, type CustomerLike } from '@/features/sales/marketplaceImport'
 
 const MarketplaceImportModal = lazy(() => import('@/features/sales/MarketplaceImportModal'))
 const OrderDocumentImportModal = lazy(() => import('@/features/sales/OrderDocumentImportModal'))
@@ -427,7 +427,7 @@ export default function CashTab({
   useEffect(() => { if (createSignal) { openNew(); onSignalHandled?.() } }, [createSignal]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const openNew = () => {
-    const defaultRep = repFilter !== 'all' ? repFilter : reps[0]?.id || ''
+    const defaultRep = repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)
     const isCartona = sourceFilter === 'cartona'
     setEditing({
       date: getTodayISO(),
@@ -932,7 +932,7 @@ export default function CashTab({
             customers={customers as unknown as CustomerLike[]}
             products={products}
             reps={reps}
-            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            defaultRepId={repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)}
             initialPlatform={sourceFilter ?? 'cartona'}
             initialType="cash"
             onClose={() => setImportModalOpen(false)}
@@ -946,7 +946,7 @@ export default function CashTab({
             customers={customers as unknown as CustomerLike[]}
             products={products}
             reps={reps}
-            defaultRepId={repFilter !== 'all' ? repFilter : reps[0]?.id || ''}
+            defaultRepId={repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)}
             initialPlatform={sourceFilter ?? 'cartona'}
             initialType="cash"
             onClose={() => setDocumentImportOpen(false)}

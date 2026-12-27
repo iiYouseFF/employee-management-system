@@ -545,3 +545,19 @@ export function buildAliasUpsert(
     sold_unit_type: soldUnitType,
   }
 }
+
+/** Pick default rep for imports: prefers كرتونة/Cartona by name, else first rep. */
+export function pickDefaultRepId(
+  reps: readonly { id: string; name: string }[],
+  preferredNames: string[] = ['كرتونة', 'كرتونه', 'cartona']
+): string {
+  const norm = (v: string) => normalizeSearchText(v)
+  for (const wanted of preferredNames.map(norm)) {
+    const found = reps.find((r) => {
+      const n = norm(r.name)
+      return n === wanted || n.includes(wanted) || wanted.includes(n)
+    })
+    if (found) return found.id
+  }
+  return reps[0]?.id || ''
+}
