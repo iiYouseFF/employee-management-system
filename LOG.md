@@ -11,8 +11,8 @@
 - Created `public/llms.txt` with a concise Markdown overview (app name & purpose, tech stack, core modules).
 - Updated `vercel.json` rewrites (identity rewrite for `/llms.txt` before the SPA fallback) and added a headers rule so `/llms.txt` returns `text/plain` HTTP 200, excluding static assets from SPA fallback hijacking.
 - Verification Gate: `npm run typecheck` PASS; `npm run lint` PASS (pre-existing warnings only); `npm run build` PASS (pre-existing chunk-size warning only).
-- Post-deploy checks: `curl -s https://tawreed-zeta.vercel.app | head -n 50` shows updated `<title>`, meta description, and `<noscript>` content; `curl -s https://tawreed-zeta.vercel.app/llms.txt` returns Markdown with HTTP 200 `text/plain`.
-- Commit pushed to `main`; Vercel production deployment reached READY and is aliased to https://tawreed-zeta.vercel.app.
+- Post-deploy checks: `curl -s https://tawreed-zeta.vercel.app | head -n 50` shows updated `<title>`, meta description, Open Graph/Twitter tags, JSON-LD `SoftwareApplication`, and `<noscript>` content; `curl -s https://tawreed-zeta.vercel.app/llms.txt` returns Markdown with HTTP 200 `Content-Type: text/plain; charset=utf-8`.
+- Commits `62dbeb4` (feature) and `7eb1349` (rewrite ordering fix) pushed to `main`; Vercel GitHub check reported `success` / "Deployment has completed" (READY) for `7eb1349` at https://vercel.com/yousefamrdev-2393s-projects/tawreed/HdZHDGbLF6j41tLCH2pTNRhEatWC, aliased to https://tawreed-zeta.vercel.app.
 - No SQL changes; no migrations; all work is frontend static assets and routing configuration.
 ## 2026-12-27 - Merge lifecycle board into Cartona invoices screen
 - Track: feature (plan checkpoint approved). No DB/type changes.
