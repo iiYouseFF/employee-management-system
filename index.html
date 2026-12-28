@@ -4,18 +4,62 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="نظام إدارة المبيعات والعملاء والفواتير والمخزون" />
+    <title>Makhzoon (مخزون) — FMCG Distribution &amp; Warehouse ERP</title>
+    <meta
+      name="description"
+      content="Makhzoon (مخزون) — المؤسسة المصرية: bilingual (Arabic RTL / English LTR) wholesale FMCG distribution ERP for the Egyptian market. Perpetual WAC inventory, multi-unit packaging (carton / piece), Cartona &amp; MaxAB order ingestion, 6-stage delivery lifecycle, rep cash custody, treasury, and payroll."
+    />
     <meta name="theme-color" content="#1a4971" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="نظام المبيعات" />
-    <title>نظام مبيعات بقيمة الفاتورة</title>
+    <meta name="apple-mobile-web-app-title" content="Makhzoon — مخزون" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Makhzoon (مخزون) — FMCG Distribution &amp; Warehouse ERP" />
+    <meta
+      property="og:description"
+      content="Bilingual (Arabic RTL / English LTR) wholesale FMCG distribution ERP for the Egyptian market. Perpetual WAC inventory, multi-unit packaging (carton / piece), Cartona &amp; MaxAB order ingestion, 6-stage delivery lifecycle, rep cash custody, treasury, and payroll."
+    />
+    <!-- TODO: add a 1200x630px preview image at public/og-image.jpg and keep this absolute HTTPS URL in sync. -->
+    <meta property="og:image" content="https://tawreed-zeta.vercel.app/og-image.jpg" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Makhzoon (مخزون) — FMCG Distribution &amp; Warehouse ERP" />
+    <meta
+      name="twitter:description"
+      content="Wholesale FMCG distribution ERP for the Egyptian market (المؤسسة المصرية). Perpetual WAC inventory, multi-unit packaging, Cartona &amp; MaxAB order ingestion, 6-stage delivery lifecycle, rep cash custody, treasury, and payroll."
+    />
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@500;600;700;800;900&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Tajawal:wght@500;700;800;900&display=swap" rel="stylesheet" />
+
+    <!-- Structured data (SoftwareApplication) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Makhzoon (مخزون) — FMCG Distribution & Warehouse ERP",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Web",
+        "description": "Wholesale FMCG distribution ERP for the Egyptian market (المؤسسة المصرية). Bilingual (Arabic RTL / English LTR) with perpetual WAC inventory, multi-unit packaging (carton / piece), Cartona & MaxAB order ingestion, 6-stage delivery lifecycle, rep cash custody, treasury, and payroll."
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <h1>Makhzoon (مخزون) — FMCG Distribution &amp; Warehouse ERP</h1>
+      <p>
+        Makhzoon (المؤسسة المصرية) is a bilingual (Arabic RTL / English LTR) wholesale FMCG
+        distribution ERP for the Egyptian market: perpetual WAC inventory, multi-unit packaging
+        (carton / piece), Cartona &amp; MaxAB order ingestion, rep cash custody, treasury, and
+        payroll. Its 6-stage delivery &amp; custody lifecycle runs:
+        Preparing → Loading → Delivery → Outcome → Custody → Accountant Posting.
+      </p>
+    </noscript>
     <script type="module" src="/src/app/main.tsx"></script>
   </body>
 </html>

@@ -1,5 +1,19 @@
 ﻿# LOG
 
+## 2026-12-28 - Make Makhzoon Discoverable to AI Assistants & Link Previews
+- Track: feature ✓ (plan checkpoint approved). No DB/type changes.
+- Updated `index.html` metadata:
+  - Title: `Makhzoon (مخزون) — FMCG Distribution & Warehouse ERP`
+  - Meta description: bilingual Arabic RTL / English LTR description of Makhzoon (المؤسسة المصرية) including perpetual WAC inventory, multi-unit packaging (carton/piece), Cartona & MaxAB order ingestion, 6-stage delivery lifecycle, rep cash custody, treasury, and payroll.
+  - Open Graph & Twitter Card tags (`og:type`, `og:title`, `og:description`, `og:image` placeholder pointing to an absolute HTTPS URL with a TODO to add a 1200x630px asset; `twitter:card=summary_large_image`).
+  - JSON-LD `SoftwareApplication` script with `name`, `applicationCategory: "BusinessApplication"`, `operatingSystem: "Web"`, and `description`.
+  - `<noscript>` fallback with `<h1>` and `<p>` summarizing the app and its 6-stage delivery & custody lifecycle (Preparing → Loading → Delivery → Outcome → Custody → Accountant Posting).
+- Created `public/llms.txt` with a concise Markdown overview (app name & purpose, tech stack, core modules).
+- Updated `vercel.json` rewrites (identity rewrite for `/llms.txt` before the SPA fallback) and added a headers rule so `/llms.txt` returns `text/plain` HTTP 200, excluding static assets from SPA fallback hijacking.
+- Verification Gate: `npm run typecheck` PASS; `npm run lint` PASS (pre-existing warnings only); `npm run build` PASS (pre-existing chunk-size warning only).
+- Post-deploy checks: `curl -s https://tawreed-zeta.vercel.app | head -n 50` shows updated `<title>`, meta description, and `<noscript>` content; `curl -s https://tawreed-zeta.vercel.app/llms.txt` returns Markdown with HTTP 200 `text/plain`.
+- Commit pushed to `main`; Vercel production deployment reached READY and is aliased to https://tawreed-zeta.vercel.app.
+- No SQL changes; no migrations; all work is frontend static assets and routing configuration.
 ## 2026-12-27 - Merge lifecycle board into Cartona invoices screen
 - Track: feature (plan checkpoint approved). No DB/type changes.
 - `OrderLifecycleBoardTab.tsx`: added `embedded` prop to omit the outer `app-page` wrapper and

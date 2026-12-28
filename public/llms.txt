@@ -1,0 +1,18 @@
+# llms.txt — Makhzoon (مخزون) — FMCG Distribution ERP
+
+**App name:** Makhzoon / مخزون — FMCG Distribution & Warehouse ERP  
+**Purpose:** Wholesale FMCG distribution ERP for the Egyptian market (المؤسسة المصرية). Provides a bilingual (Arabic RTL / English LTR) system that runs perpetual WAC inventory, multi-unit packaging (carton / piece), Cartona & MaxAB order ingestion, a 6-stage delivery & custody lifecycle, rep cash custody, treasury, and payroll.
+
+**Tech stack:** React 19 + TypeScript 7 (strict OFF) + Vite 8 · Tailwind CSS 3 · Supabase (PostgreSQL, RLS/policies, Edge Functions, Auth) · Arabic RTL UI with `ar-EG` formatting · Deployed on Vercel (SPA, served from `dist/`).
+
+**Core modules:**
+- **Perpetual WAC Inventory & Multi-Unit Packaging** — live stock movements, average-cost valuation per movement, carton/piece unit types with conversion factors.
+- **Sales & Cartona/MaxAB Order Import** — cash and credit invoices, sales returns, plus screenshot/PDF marketplace order ingestion (order-by-order review, customer/product alias matching, sequential posting via save RPCs).
+- **6-Stage Delivery & Custody Lifecycle** — Preparing → Loading → Delivery → Outcome → Custody → Accountant Posting, with delivery totals, stock aggregation and RPC hardening.
+- **Treasury & Rep Cash Custody** — cash receipts/payments, credit invoices, down payments, rep custody ledger (cash_in / cash_out / adjustment entries with balance checks).
+- **HR Attendance & Payroll** — attendance logs with `has_sahra` counts, per-employee payroll payouts table, monthly payroll summary/salary slip RPCs, `settle_monthly_payroll` atomic settlement, RLS and audit triggers.
+
+**Live site:** https://tawreed-zeta.vercel.app  
+**Discovery files:** raw HTML metadata in `/index.html` (title, meta description, Open Graph, Twitter Card, JSON-LD `SoftwareApplication`, `<noscript>` fallback); this file at `/llms.txt` (served as `text/plain` HTTP 200, excluded from SPA fallback rewrites).
+
+*Serving convention: `/llms.txt` must not be rewritten to `/index.html` — it is a static public asset so crawlers and AI assistants can read it directly.*
