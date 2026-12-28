@@ -4,8 +4,8 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/index.html", "destination": "/index.html" },
     { "source": "/llms.txt", "destination": "/llms.txt" },
+    { "source": "/index.html", "destination": "/index.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "headers": [
