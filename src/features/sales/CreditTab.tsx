@@ -1,4 +1,4 @@
-﻿import { useState, useMemo, useEffect, lazy, Suspense } from 'react'
+import { useState, useMemo, useEffect, lazy, Suspense } from 'react'
 import { addDays, formatMoney, formatNumber, fromPiastres, getTodayISO, toPiastres } from '@/shared/lib/format'
 import { resolveProductUnit } from '@/shared/lib/productUnits'
 import Modal from '@/shared/ui/Modal'
@@ -32,10 +32,12 @@ import {
 import { useAuth } from '@/features/auth/useAuth'
 import { useRowSelection } from '@/shared/hooks/useRowSelection'
 import { pickDefaultRepId, type CustomerLike } from '@/features/sales/marketplaceImport'
+import { useCreateManualMarketplaceOrder } from '@/features/sales/useOrderLifecycle'
 import { BulkActionBar } from '@/shared/ui/BulkActionBar'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import { useSettings } from '@/features/settings/useSettings'
 import PayCreditInvoiceButton from '@/features/payments/PayCreditInvoiceButton'
+import { inInvoiceScope, isPlatformApp, platformLabel, platformMatches, PLATFORM_APPS, PLATFORM_LABELS, type PlatformApp, type PlatformFilter } from '@/features/sales/platforms'
 
 const MarketplaceImportModal = lazy(() => import('@/features/sales/MarketplaceImportModal'))
 const OrderDocumentImportModal = lazy(() => import('@/features/sales/OrderDocumentImportModal'))
@@ -50,14 +52,16 @@ export function CreditInvoiceModal({
   customers,
   products,
   stockMap,
+  platformScope = false,
   onClose,
   onSaved,
 }: {
   invoice: Record<string, unknown>
   reps: { id: string; name: string }[]
-  customers: { id: string; name: string; representative_id?: string | null }[]
+  customers: { id: string; name: string; representative_id?: string | null; platform?: string | null }[]
   products: Product[]
   stockMap: Record<string, number>
+  platformScope?: boolean
   onClose: () => void
   onSaved: (msg: string, savedInvoiceId?: string, status?: 'draft' | 'confirmed' | 'cancelled', isNew?: boolean) => void
 }) {
@@ -68,6 +72,7 @@ export function CreditInvoiceModal({
   )
 
   const save = useSaveCreditInvoice()
+  const createMarketplaceOrder = useCreateManualMarketplaceOrder()
   const { data: liveBalances = [] } = useCustomerLiveBalances()
   const liveById = useMemo(() => {
     const map: Record<string, any> = {}
@@ -126,7 +131,11 @@ export function CreditInvoiceModal({
       }
       if (name === 'customer_id') {
         const cust = customers.find((c) => c.id === value)
-        if (cust?.representative_id) next.rep_id = cust.representative_id
+        if (isPlatformApp(cust?.platform)) {
+          next.source_app = cust!.platform!
+        } else if (cust?.representative_id) {
+          next.rep_id = cust.representative_id
+        }
       }
       return next
     })
@@ -150,6 +159,9 @@ export function CreditInvoiceModal({
     })
     setBulkMatrixOpen(false)
   }
+
+  const isSubmitting = save.isPending || createMarketplaceOrder.isPending
+  const isManualPlatformOrder = !isEdit && platformScope
 
   const handleSubmit = async (e: React.FormEvent, submitStatus?: 'draft' | 'confirmed') => {
     if (e && e.preventDefault) e.preventDefault()
@@ -177,7 +189,7 @@ export function CreditInvoiceModal({
       setErr('أضف صنفاً واحداً على الأقل للفاتورة')
       return
     }
-    if (!form.rep_id) {
+    if (!platformMode && !form.rep_id) {
       setErr('اختر المندوب')
       return
     }
@@ -188,6 +200,40 @@ export function CreditInvoiceModal({
       return
     }
     const discountValue = fromPiastres(discountPiastres)
+
+    if (isManualPlatformOrder) {
+      if (!form.customer_id) {
+        setErr('اختر العميل لإرسال الطلب إلى دورة الطلبات')
+        return
+      }
+      const sourceApp: PlatformApp = isPlatformApp(form.source_app) ? form.source_app : 'cartona'
+      try {
+        const orderId = await createMarketplaceOrder.mutateAsync({
+          source_app: sourceApp,
+          external_order_id: String(form.invoice_no || ''),
+          customer_id: form.customer_id,
+          rep_id: form.rep_id || null,
+          order_date: form.date,
+          invoice_type: 'credit',
+          discount_amount: discountValue,
+          app_settled_amount: Math.max(0, Number(form.paid) || 0),
+          due_date: String(form.due_date || '').trim() || addDays(form.date || getTodayISO(), 15),
+          notes: form.item,
+          lines: validLines.map((l) => ({
+            product_id: l.product_id,
+            qty: l.qty,
+            unit_price: l.unit_price,
+            sold_unit_type: l.sold_unit_type === 'package' ? 'package' : 'unit',
+            unit_label: l.unit_label || l.unit || undefined,
+            conversion_factor: l.conversion_factor,
+          })),
+        })
+        onSaved('تم إضافة الطلب إلى مرحلة التأكيد (دورة الطلبات)', orderId, undefined, false)
+      } catch (e: unknown) {
+        setErr((e as Error).message)
+      }
+      return
+    }
 
     const finalStatus = submitStatus || form.status
 
@@ -240,7 +286,11 @@ export function CreditInvoiceModal({
   const liveBalance = Number(liveRow?.live_balance ?? 0)
   const creditLimit = Number((customers.find((c) => c.id === form.customer_id) as any)?.credit_limit ?? liveRow?.credit_limit ?? 0)
   const projected = projectedBalance(form.customer_id, Number(form.paid || 0))
-  const customerOptions = toSearchableOptions(customers).map((option) => {
+  const platformMode = platformScope || isPlatformApp(form.source_app)
+  const scopedCustomers = platformMode
+    ? customers.filter((c) => isPlatformApp(c.platform) && (!isPlatformApp(form.source_app) || c.platform === form.source_app))
+    : customers.filter((c) => !isPlatformApp(c.platform))
+  const customerOptions = toSearchableOptions(scopedCustomers).map((option) => {
     const b = Number(liveById[option.value]?.live_balance ?? 0)
     return {
       ...option,
@@ -262,10 +312,12 @@ export function CreditInvoiceModal({
 
   return (
     <Modal
-      title={isEdit ? 'تعديل فاتورة آجلة' : 'فاتورة آجلة جديدة'}
-      subtitle="نظّم بيانات الفاتورة والذمم والأصناف في أقسام واضحة."
+      title={isEdit ? 'تعديل فاتورة آجلة' : isManualPlatformOrder ? 'طلب منصة آجل جديد (دورة الطلبات)' : 'فاتورة آجلة جديدة'}
+      subtitle={isManualPlatformOrder
+        ? 'يبدأ الطلب في مرحلة التأكيد ضمن المراحل السبع؛ لا يُخصم المخزون ولا تُنشأ الفاتورة النهائية إلا عبر دورة الطلبات.'
+        : 'نظّم بيانات الفاتورة والذمم والأصناف في أقسام واضحة.'}
       size="full"
-      onClose={save.isPending ? () => {} : onClose}
+      onClose={isSubmitting ? () => {} : onClose}
       footer={
         <div className="flex w-full flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-semibold text-slate-600">
@@ -283,15 +335,17 @@ export function CreditInvoiceModal({
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={onClose} disabled={save.isPending} className="app-btn app-btn-ghost px-4 text-xs">إلغاء</button>
-            <button type="button" onClick={(e) => handleSubmit(e, 'draft')} disabled={save.isPending} className="app-btn app-btn-ghost border-amber-300 text-amber-800 hover:bg-amber-50 px-4 text-xs font-bold">حفظ كمسودة</button>
+            <button type="button" onClick={onClose} disabled={isSubmitting} className="app-btn app-btn-ghost px-4 text-xs">إلغاء</button>
+            {!isManualPlatformOrder && (
+              <button type="button" onClick={(e) => handleSubmit(e, 'draft')} disabled={isSubmitting} className="app-btn app-btn-ghost border-amber-300 text-amber-800 hover:bg-amber-50 px-4 text-xs font-bold">حفظ كمسودة</button>
+            )}
             <button
               type="button"
               onClick={(e) => handleSubmit(e, 'confirmed')}
-              disabled={save.isPending}
+              disabled={isSubmitting}
               className="app-btn app-btn-primary px-5 text-xs font-bold"
             >
-              {save.isPending ? 'جارٍ الحفظ...' : isEdit ? 'تحديث وتأكيد الصرف' : 'تأكيد وصرف'}
+              {isSubmitting ? 'جارٍ الحفظ...' : isManualPlatformOrder ? 'إرسال إلى مرحلة التأكيد' : isEdit ? 'تحديث وتأكيد الصرف' : 'تأكيد وصرف'}
             </button>
           </div>
         </div>
@@ -315,7 +369,7 @@ export function CreditInvoiceModal({
               className="app-input text-xs font-mono" dir="ltr" required />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">العميل</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">{isManualPlatformOrder ? 'العميل *' : 'العميل'}</label>
             <SearchableSelect
               options={customerOptions}
               value={form.customer_id || ''}
@@ -324,23 +378,56 @@ export function CreditInvoiceModal({
               searchPlaceholder="ابحث عن عميل بالاسم أو الهاتف..."
             />
           </div>
-          <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">المندوب *</label>
-            <SearchableSelect
-              options={toSearchableOptions(reps)}
-              value={form.rep_id || ''}
-              onChange={(id) => setField('rep_id', id)}
-              placeholder="اختر المندوب"
-              searchPlaceholder="ابحث عن مندوب..."
-            />
-          </div>
+          {platformMode ? (
+            <>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">المنصة *</label>
+                <select
+                  className="app-select"
+                  value={isPlatformApp(form.source_app) ? form.source_app : 'cartona'}
+                  onChange={(e) => {
+                    const nextPlatform = e.target.value as PlatformApp
+                    const selected = customers.find((c) => c.id === form.customer_id)
+                  setForm((f) => ({
+                    ...f,
+                    source_app: nextPlatform,
+                    customer_id: selected?.platform === nextPlatform ? f.customer_id : '',
+                  }))
+                }}
+              >
+                {PLATFORM_APPS.map((p) => <option key={p} value={p}>{PLATFORM_LABELS[p]}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">المندوب <span className="font-medium text-slate-400">(اختياري)</span></label>
+              <SearchableSelect
+                options={toSearchableOptions(reps)}
+                value={form.rep_id || ''}
+                onChange={(id) => setField('rep_id', id)}
+                placeholder="تحديد لاحقاً عند التحميل..."
+                searchPlaceholder="ابحث عن مندوب..."
+              />
+            </div>
+            </>
+          ) : (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">المندوب *</label>
+              <SearchableSelect
+                options={toSearchableOptions(reps)}
+                value={form.rep_id || ''}
+                onChange={(id) => setField('rep_id', id)}
+                placeholder="اختر المندوب"
+                searchPlaceholder="ابحث عن مندوب..."
+              />
+            </div>
+          )}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">تاريخ الاستحقاق <span className="font-medium text-slate-400">(تلقائي: +15 يوم)</span></label>
             <input type="date" value={form.due_date} onChange={(e) => setField('due_date', e.target.value)}
               className="app-input text-xs" />
           </div>
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">المبلغ المدفوع مقدماً (ج.م)</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">{isManualPlatformOrder ? 'تسوية التطبيق / دفعة مقدمة (ج.م)' : 'المبلغ المدفوع مقدماً (ج.م)'}</label>
             <input type="number" min={0} step="0.01" value={form.paid} onChange={(e) => setField('paid', parseFloat(e.target.value) || 0)}
               className="app-input text-xs font-mono" dir="ltr" />
           </div>
@@ -395,7 +482,7 @@ export function CreditInvoiceModal({
               stockMap={stockMap}
               initialLines={lines.length ? lines : undefined}
               onChange={setLines}
-              disabled={save.isPending}
+              disabled={isSubmitting}
               onOpenBulkMatrix={() => setBulkMatrixOpen(true)}
             />
           ) : (
@@ -433,7 +520,9 @@ export default function CreditTab({
   createSignal,
   onSignalHandled,
   sourceFilter,
+  platformFilter = 'all',
   embedded = false,
+  allowDirectPost = false,
 }: {
   repFilter: string
   reps: { id: string; name: string }[]
@@ -441,14 +530,20 @@ export default function CreditTab({
   isReadOnly?: boolean
   createSignal?: number
   onSignalHandled?: () => void
-  sourceFilter?: 'cartona'
+  sourceFilter?: 'platform'
+  platformFilter?: PlatformFilter
   embedded?: boolean
+  /** Manager-only toggle inside document import modal. */
+  allowDirectPost?: boolean
 }) {
   const { data: rawInvoices = [], isLoading: invoicesLoading, error: invoicesError } = useCreditInvoices(repFilter)
   const invoices = useMemo(() => {
     const list = rawInvoices as any[]
-    return sourceFilter ? list.filter((inv) => inv.source_app === sourceFilter) : list
-  }, [rawInvoices, sourceFilter])
+    return list.filter((inv) =>
+      inInvoiceScope(inv.source_app, sourceFilter ? 'platform' : 'regular')
+      && platformMatches(inv.source_app, platformFilter)
+    )
+  }, [rawInvoices, sourceFilter, platformFilter])
   const { data: allInvoices = [] } = useCreditInvoices()
   const { data: customers = [] } = useCustomers()
   const { data: products = [] } = useProducts()
@@ -474,19 +569,19 @@ export default function CreditTab({
   }
 
   const openNew = () => {
-    const defaultRep = repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)
+    const isPlatform = sourceFilter === 'platform'
+    const defaultRep = isPlatform ? '' : (repFilter !== 'all' ? repFilter : pickDefaultRepId(reps))
     const today = getTodayISO()
-    const isCartona = sourceFilter === 'cartona'
     setEditing({
       date: today,
-      invoice_no: nextInvoiceNo(isCartona ? 'CARTONA-A-' : 'A-'),
+      invoice_no: nextInvoiceNo(isPlatform ? 'PLATFORM-A-' : 'A-'),
       customer_id: '',
       rep_id: defaultRep,
       item: '',
       due_date: addDays(today, 15),
       paid: 0,
       discount_amount: 0,
-      ...(isCartona ? { source_app: 'cartona' } : {}),
+      ...(isPlatform ? { source_app: platformFilter === 'all' ? 'cartona' : platformFilter } : {}),
     })
   }
 
@@ -564,6 +659,7 @@ export default function CreditTab({
 
   const filteredTotals = filteredInvoices.reduce(
     (acc: any, inv: any) => {
+      if (inv.status === 'cancelled' || inv.status === 'draft') return acc
       acc.amount += parseFloat(inv.amount || 0)
       acc.paid += parseFloat(inv.paid || 0) + parseFloat(inv.linked_payments || 0)
       acc.remaining += parseFloat(inv.remaining || 0)
@@ -652,23 +748,29 @@ export default function CreditTab({
       </div>
       {!isReadOnly && (
         <>
-          <button type="button" onClick={openNew} className="app-btn app-btn-primary">
-            {sourceFilter === 'cartona' ? '+ فاتورة كرتونة آجلة' : '+ فاتورة آجلة جديدة'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setImportModalOpen(true)}
-            className="app-btn app-btn-ghost px-4 text-xs font-bold"
-          >
-            📥 استيراد الملفات
-          </button>
-          <button
-            type="button"
-            onClick={() => setDocumentImportOpen(true)}
-            className="app-btn app-btn-ghost px-4 text-xs font-bold"
-          >
-            📷 استيراد بالصورة / PDF
-          </button>
+          {(sourceFilter !== 'platform' || allowDirectPost) && (
+            <button type="button" onClick={openNew} className="app-btn app-btn-primary">
+              {sourceFilter === 'platform' ? '+ طلب منصة آجل' : '+ فاتورة آجلة جديدة'}
+            </button>
+          )}
+          {(sourceFilter !== 'platform' || allowDirectPost) && (
+            <>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="app-btn app-btn-ghost px-4 text-xs font-bold"
+              >
+                📥 استيراد الملفات
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocumentImportOpen(true)}
+                className="app-btn app-btn-ghost px-4 text-xs font-bold"
+              >
+                📷 استيراد بالصورة / PDF
+              </button>
+            </>
+          )}
         </>
       )}
     </div>
@@ -685,7 +787,7 @@ export default function CreditTab({
         </div>
       ) : (
         <PageHeader
-          title={sourceFilter === 'cartona' ? 'فواتير كرتونة — الآجل' : 'سجل فواتير البيع الآجل (الذمم المدينة)'}
+          title={sourceFilter === 'platform' ? 'مبيعات المنصات — الآجل' : 'سجل فواتير البيع الآجل (الذمم المدينة)'}
           subtitle="تابع الفواتير والذمم المدينة والمدفوعات والمتبقي لكل عميل."
           count={`${filteredInvoices.length} فاتورة`}
           actions={actionButtons}
@@ -752,7 +854,7 @@ export default function CreditTab({
               <th className="text-center w-28">المسدد</th>
               <th className="text-center w-28 font-bold">المتبقي</th>
               <th className="text-center">الحالة</th>
-              <th className="text-center w-36">الإجراءات</th>
+              <th className="text-center min-w-[190px]">الإجراءات</th>
             </tr>
           </thead>
           <tbody>
@@ -816,7 +918,16 @@ export default function CreditTab({
                 <td className="text-center font-num text-sm font-extrabold text-rose-700 whitespace-nowrap" dir="ltr">
                   {formatMoney(invoice.remaining || 0, { withCurrency: false })}
                 </td>
-                <td className="text-center">{getStatusBadge(invoice)}</td>
+                <td className="text-center">
+                  <div className="inline-flex flex-col items-center gap-0.5">
+                    {getStatusBadge(invoice)}
+                    {sourceFilter === 'platform' && isPlatformApp(invoice.source_app) && (
+                      <span className="app-pill app-pill-primary text-[10px] px-1.5 py-0">
+                        {platformLabel(invoice.source_app)}
+                      </span>
+                    )}
+                  </div>
+                </td>
                 <td>
                   <div className="flex flex-nowrap justify-center gap-1">
                     <button
@@ -896,8 +1007,8 @@ export default function CreditTab({
                   className="mt-1 h-4 w-4 shrink-0 accent-[var(--primary)] cursor-pointer"
                 />
               )}
-              <div>
-                <span className="font-extrabold text-slate-800 text-sm block">
+              <div className="min-w-0 flex-1">
+                <span className="font-extrabold text-slate-800 text-sm block truncate">
                   {customerName(invoice.customer_id)}
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -912,9 +1023,14 @@ export default function CreditTab({
                   <span className="text-[11px] text-slate-400 font-mono" dir="ltr">
                     • {formatDate(invoice.date)}
                   </span>
+                  {sourceFilter === 'platform' && isPlatformApp(invoice.source_app) && (
+                    <span className="app-pill app-pill-primary text-[10px] px-1.5 py-0">
+                      {platformLabel(invoice.source_app)}
+                    </span>
+                  )}
                 </div>
               </div>
-              <div className="text-end">
+              <div className="text-end shrink-0">
                 <span className="font-num font-extrabold text-slate-950 text-base block" dir="ltr">
                   {formatMoney(invoice.amount || 0)}
                 </span>
@@ -956,7 +1072,7 @@ export default function CreditTab({
               )}
             </div>
 
-            <div className="flex gap-2 border-t border-slate-100 pt-1">
+            <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-2">
               <button
                 type="button"
                 onClick={(e) => { e.stopPropagation(); openDetails(invoice) }}
@@ -1017,7 +1133,8 @@ export default function CreditTab({
         <CreditInvoiceModal
           invoice={editing}
           reps={reps}
-          customers={customers as { id: string; name: string; representative_id?: string | null }[]}
+          customers={customers as { id: string; name: string; representative_id?: string | null; platform?: string | null }[]}
+          platformScope={sourceFilter === 'platform'}
           products={products}
           stockMap={stockMap}
           onClose={() => setEditing(null)}
@@ -1038,8 +1155,8 @@ export default function CreditTab({
             customers={customers as unknown as CustomerLike[]}
             products={products}
             reps={reps}
-            defaultRepId={repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)}
-            initialPlatform={sourceFilter ?? 'cartona'}
+            defaultRepId={repFilter !== 'all' ? repFilter : sourceFilter === 'platform' ? undefined : pickDefaultRepId(reps)}
+            initialPlatform={platformFilter === 'maxab' ? 'maxab' : 'cartona'}
             initialType="credit"
             onClose={() => setImportModalOpen(false)}
             onSaved={(msg) => showToast(msg)}
@@ -1053,9 +1170,10 @@ export default function CreditTab({
             customers={customers as unknown as CustomerLike[]}
             products={products}
             reps={reps}
-            defaultRepId={repFilter !== 'all' ? repFilter : pickDefaultRepId(reps)}
-            initialPlatform={sourceFilter ?? 'cartona'}
+            defaultRepId={repFilter !== 'all' ? repFilter : sourceFilter === 'platform' ? undefined : pickDefaultRepId(reps)}
+            initialPlatform={platformFilter === 'maxab' ? 'maxab' : 'cartona'}
             initialType="credit"
+            allowDirectPost={allowDirectPost}
             onClose={() => setDocumentImportOpen(false)}
             onSaved={(msg) => showToast(msg)}
           />

@@ -5,18 +5,41 @@
 
 ## 1. Database defects (fix in a NEW additive migration — `0066_…` or later, never edit applied files)
 
-**Status (2026-12-27):** migrations through `0065_six_stage_lifecycle_rpc_hardening` are applied on the
+**Status (2026-12-28):** migrations through `0068_seven_stage_wave_trip_handover_workflow` are applied on the
 remote project (`pswyzpadnicjwdqgwwtd`). The four lifecycle SQL files were restored to the repo as
 `0062`–`0065` (originally authored as `0059`–`0062` and applied remotely on 2026-12-12 under
-`six_stage_*` names; they are additive/idempotent, so no remote re-apply is needed). Five Cartona
-orders imported on 2026-12-12 are currently in `loading`. `0059` added 10 employee profile columns to `public.employees`, count-based
-`has_sahra` (`سهرات`) to `public.attendance_logs`, the per-employee `public.employee_payroll_payouts`
-table with RLS + audit trigger, `public.monthly_payroll_summary_v2(int, int)` (count-based سهرات +
-paid status), and atomic `public.settle_monthly_payroll(int, int, date, text, text)`. `0060`
-explicitly revoked `anon` EXECUTE privileges on all three payroll RPCs (`monthly_payroll_summary`,
-`monthly_payroll_summary_v2`, `settle_monthly_payroll`). `0061` updated `monthly_payroll_summary_v2`
-to count unlogged Fridays (within active employment bounds up to `current_date`) as present days
-without double-counting logged Fridays. **The next free remote number is `0066`.**
+`six_stage_*` names; they are additive/idempotent, so no remote re-apply is needed). The five duplicate
+unposted Cartona orders from 2026-12-12 (`139222007971`, `156794496971`, `234911496971`, `27941107971`,
+`474619607971`) were removed by `0068` (scoped by matching confirmed final cash invoices); their
+`route_dispatch` stock movements were also deleted so stock is not double-deducted. `0059` added 10
+employee profile columns to `public.employees`, count-based `has_sahra` (`سهرات`) to
+`public.attendance_logs`, the per-employee `public.employee_payroll_payouts` table with RLS + audit
+trigger, `public.monthly_payroll_summary_v2(int, int)` (count-based سهرات + paid status), and atomic
+`public.settle_monthly_payroll(int, int, date, text, text)`. `0060` explicitly revoked `anon` EXECUTE
+privileges on all three payroll RPCs (`monthly_payroll_summary`, `monthly_payroll_summary_v2`,
+`settle_monthly_payroll`). `0061` updated `monthly_payroll_summary_v2` to count unlogged Fridays
+(within active employment bounds up to `current_date`) as present days without double-counting logged
+Fridays. `0066` added `customers.platform` (`cartona` / `maxab` / NULL), tagged 178 Cartona + 11 MaxAB
+customers and detached all customers from the deleted pseudo-reps `كرتونه`/`مكسب`/`بدون`,
+cleared restricted invoice/payment `rep_id` references, deleted those three `reps` and `employees`
+rows (cascading 10 `attendance_logs` rows; `employee_adjustments` also has `ON DELETE CASCADE` but had
+0 rows for those three employees), and set `app_settings.tab_names.cartona` to `مبيعات المنصات`.
+Verified that only the intended tenant held those rep/employee names; future name-based data-fix
+migrations should scope by `owner_id`. `0067_kpi_route_cogs_and_platform_audit_prep.sql` is applied
+on the remote project (recreates `kpi_summary()` with net marketplace route COGS; see below).
+`0068_seven_stage_wave_trip_handover_workflow.sql` is applied: 7-stage lifecycle (`confirming`…
+`posted` + `cancelled`), pick waves / delivery trips / cash handovers tables + RLS, audit triggers on
+marketplace/custody/wave/trip/handover tables, manager-only `SECURITY DEFINER` RPCs (confirm/cancel/
+delete/call/wave/trip/handover + updated loading/delivery/outcome/posting), and the scoped duplicate
+cleanup above. **The next free remote number is `0069`.**
+
+### `0068` follow-up (deferred to `0069`, migration track)
+
+- `public.validate_marketplace_employee(uuid, uuid)` (created in `0068`) is `SECURITY DEFINER` and
+  granted `EXECUTE` to `authenticated` without a `public.is_manager()` guard, so any signed-in user
+  can distinguish valid `(owner_id, employee_id)` pairs from invalid ones by the raised error.
+  Fix in `0069` by adding a manager guard (or narrowing EXECUTE to trusted definer contexts / making
+  it `SECURITY INVOKER`); never edit applied `0068`.
 
 **Status (2026-12-02):** migrations through `0051_fix_credit_limit_lookup` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now
@@ -48,11 +71,16 @@ redefine global valuation/reporting for every product (migration track, plan che
   non-purchase positive movement with a selling-price `unit_cost` from inflating avg cost.
   The lifecycle hardening already makes route returns store avg cost, so this is now a consistency
   hardening, not a marketplace blocker. Assess impact on manual `adjustment` movements first.
-- KPI COGS counts only `movement_type = 'out'` invoice references, so marketplace
-  (`route_*`) deliveries post revenue with zero COGS. Extend `kpi_summary` COGS with net
-  route movements (`ABS(dispatch) − returns`, by `avg_cost_snapshot`, period by `posted_at`)
-  before relying on KPI gross margin for marketplace sales. Five orders are currently in
-  `loading` (none posted yet), so landing this before first posting avoids any backfill.
+- ~~KPI COGS counts only `movement_type = 'out'` invoice references, so marketplace
+  (`route_*`) deliveries post revenue with zero COGS.~~ **Fixed in
+  `0067_kpi_route_cogs_and_platform_audit_prep.sql` (applied):** `kpi_summary`
+  now adds signed net route movements (`-SUM(sm.qty * cost)` across `route_dispatch` and
+  `route_return` valued at `COALESCE(avg_cost_snapshot, unit_cost, 0)`) for
+  `marketplace_order` references on `stage = 'posted'`, attributed to
+  `COALESCE(outcome_at, posted_at)::date` — the invoice date used by posting — so revenue
+  and COGS share the KPI period. No backfill is needed while no marketplace order is
+  posted. The other two
+  follow-ups below remain open.
 - `rep_custody_entries.amount` has `CHECK (amount > 0)`, so manual `adjustment` entries can only
   increase a rep's custody balance, never reduce it. The board counts `adjustment` as `cash_in`.
   If downward manual corrections are needed, add an additive migration relaxing the check and

@@ -11,9 +11,44 @@ import { MobileCard, MobileCardRow } from '@/shared/ui/MobileCards'
 import { MoneyText } from '@/shared/ui/MoneyText'
 import CumulativeCustomerStatementModal from '@/features/statements/CumulativeCustomerStatementModal'
 import { formatMoney } from '@/shared/lib/format'
+import { isPlatformApp, platformMatches, PLATFORM_LABELS, type InvoiceScope, type PlatformFilter } from '@/features/sales/platforms'
 
-export default function CustomersTab({ showToast, repFilter, isReadOnly = false, canCallCustomers = true }: any) {
-  const { data: customers = [], isLoading, error } = useCustomers(repFilter)
+interface PlatformCustomerRow {
+  id: string
+  name: string
+  phone: string | null
+  address?: string | null
+  platform?: string | null
+  representative_id?: string | null
+  representative_name?: string | null
+  opening_balance?: number
+  credit_limit?: number
+}
+
+export default function CustomersTab({
+  showToast,
+  repFilter,
+  isReadOnly = false,
+  canCallCustomers = true,
+  scope = 'regular',
+  platformFilter = 'all',
+}: {
+  showToast: (msg: string) => void
+  repFilter?: string
+  isReadOnly?: boolean
+  canCallCustomers?: boolean
+  scope?: InvoiceScope
+  platformFilter?: PlatformFilter
+}) {
+  const { data: customersRaw = [], isLoading, error } = useCustomers(scope === 'platform' ? undefined : repFilter)
+  const customers = useMemo(
+    () => (customersRaw as PlatformCustomerRow[]).filter((c) =>
+      scope === 'platform'
+        ? platformMatches(c.platform, platformFilter)
+        : !isPlatformApp(c.platform)
+    ),
+    [customersRaw, scope, platformFilter]
+  )
   const { data: liveBalances = [] } = useCustomerLiveBalances()
   const { data: reps = [] } = useReps()
   const upsertCustomer = useUpsertCustomer()
@@ -33,7 +68,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
   const filteredCustomers = useTextFilter(
     customers,
     searchTerm,
-    (c) => [c.name],
+    (c) => [c.name, isPlatformApp(c.platform) ? PLATFORM_LABELS[c.platform] : undefined],
     (c) => [c.phone, c.address],
   )
 
@@ -45,13 +80,20 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
     return filteredCustomers.slice(start, start + pageSize)
   }, [filteredCustomers, currentPage, pageSize])
 
-  const repName = (customer: any) => {
+  const repName = (customer: PlatformCustomerRow) => {
     if (customer.representative_id) {
       const rep = reps.find((r: any) => r.id === customer.representative_id)
       if (rep) return rep.name
     }
     return customer.representative_name || '-'
   }
+
+  const platformPill = (customer: PlatformCustomerRow) =>
+    isPlatformApp(customer.platform) ? (
+      <span className="app-pill app-pill-primary shrink-0">{PLATFORM_LABELS[customer.platform]}</span>
+    ) : (
+      <span className="app-pill app-pill-neutral shrink-0">{repName(customer)}</span>
+    )
 
   const dialablePhone = (phone: string | null | undefined): string | null => {
     if (!phone) return null
@@ -61,16 +103,19 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
     return `tel:${value.replace(/[^\d+]/g, '')}`
   }
 
-  const openNew = () => setEditing({ name: '', phone: '', address: '', representative_id: '', opening_balance: 0, credit_limit: 0 })
-  const openEdit = (customer: any) => setEditing({ id: customer.id, name: customer.name, phone: customer.phone || '', address: customer.address || '', representative_id: customer.representative_id || '', opening_balance: customer.opening_balance ?? 0, credit_limit: customer.credit_limit ?? 0 })
+  const openNew = () => setEditing({ name: '', phone: '', address: '', representative_id: '', platform: scope === 'platform' ? (platformFilter === 'all' ? 'cartona' : platformFilter) : '', opening_balance: 0, credit_limit: 0 })
+  const openEdit = (customer: PlatformCustomerRow) => setEditing({ id: customer.id, name: customer.name, phone: customer.phone || '', address: customer.address || '', representative_id: customer.representative_id || '', platform: customer.platform || '', opening_balance: customer.opening_balance ?? 0, credit_limit: customer.credit_limit ?? 0 })
 
   const handleSubmit = async (values: Record<string, any>) => {
+    const platform = scope === 'platform' && isPlatformApp(values.platform) ? values.platform : null
+    const representativeId = platform ? null : (values.representative_id || null)
     const payload = {
       name: String(values.name || '').trim(),
       phone: String(values.phone || '').trim() || null,
       address: String(values.address || '').trim() || null,
-      representative_id: values.representative_id || null,
-      representative_name: reps.find((r: any) => r.id === values.representative_id)?.name || null,
+      representative_id: representativeId,
+      representative_name: representativeId ? reps.find((r: any) => r.id === representativeId)?.name || null : null,
+      platform,
       opening_balance: values.opening_balance,
       credit_limit: values.credit_limit,
     }
@@ -91,10 +136,12 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
   return (
     <div className="app-page">
       <PageHeader
-        title="إدارة العملاء"
-        subtitle="عرض وإدارة بيانات العملاء وحساباتهم المرتبطة بالمناديب."
+        title={scope === 'platform' ? 'عملاء المنصات' : 'إدارة العملاء'}
+        subtitle={scope === 'platform'
+          ? 'عملاء منصتي كرتونة ومكسب، مميزون بالمنصة التابعة لها ومنفصلون عن عملاء البيع المباشر.'
+          : 'عرض وإدارة بيانات العملاء وحساباتهم المرتبطة بالمناديب.'}
         count={filteredCustomers.length}
-        actions={!isReadOnly ? <button type="button" onClick={openNew} className="app-btn app-btn-primary">+ إضافة عميل جديد</button> : undefined}
+        actions={!isReadOnly ? <button type="button" onClick={openNew} className="app-btn app-btn-primary">{scope === 'platform' ? '+ إضافة عميل منصة' : '+ إضافة عميل جديد'}</button> : undefined}
       />
 
       <FilterToolbar
@@ -128,7 +175,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5 truncate">{c.address || '-'}</div>
                 </div>
-                <span className="app-pill app-pill-neutral shrink-0">{repName(c)}</span>
+                {platformPill(c)}
               </div>
               <MobileCardRow label="الرصيد الافتتاحي" value={<span className="num font-bold">{formatMoney(c.opening_balance || 0)}</span>} />
               <MobileCardRow label="الرصيد الحالي المستحق" value={<MoneyText amount={currentDue} className={`num font-bold ${currentDue > 0 ? 'text-rose-700' : 'text-slate-900'}`} />} />
@@ -149,7 +196,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
                     <th>اسم العميل</th>
                     <th>رقم الهاتف</th>
                     <th>العنوان</th>
-                    <th>المندوب المسؤول</th>
+                    <th>{scope === 'platform' ? 'المنصة' : 'المندوب المسؤول'}</th>
                     <th className="text-end">الرصيد الافتتاحي</th>
                     <th className="text-end">الرصيد الحالي المستحق</th>
                     <th className="text-center">الإجراءات</th>
@@ -164,7 +211,7 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
                       <td className="font-bold text-slate-900">{c.name}</td>
                       <td className="font-num font-semibold text-slate-700" dir="ltr">{c.phone || '-'}</td>
                       <td className="text-slate-700 max-w-[16rem] truncate" title={c.address || ''}>{c.address || '-'}</td>
-                      <td><span className="app-pill app-pill-neutral">{repName(c)}</span></td>
+                      <td>{platformPill(c)}</td>
                       <td className="num font-bold text-slate-900">{formatMoney(c.opening_balance || 0)}</td>
                       <td className="text-end"><MoneyText amount={currentDue} className={`num font-bold ${currentDue > 0 ? 'text-rose-700' : 'text-slate-900'}`} /></td>
                       <td>
@@ -188,8 +235,10 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
 
       {editing && !isReadOnly && (
         <FormModal
-          title={editing.id ? 'تعديل بيانات عميل' : 'إضافة عميل جديد'}
-          subtitle={editing.id ? 'تحديث الاسم أو رقم الهاتف أو العنوان أو الرصيد الافتتاحي أو المندوب المسؤول.' : 'أدخل بيانات العميل الأساسية، بما في ذلك الرصيد الافتتاحي المنقول من النظام السابق.'}
+          title={editing.id ? (scope === 'platform' ? 'تعديل عميل منصة' : 'تعديل بيانات عميل') : (scope === 'platform' ? 'إضافة عميل منصة' : 'إضافة عميل جديد')}
+          subtitle={scope === 'platform'
+            ? 'حدّد المنصة التابعة لها (كرتونة أو مكسب) لتمييز عميل المنصة عن عملاء البيع المباشر.'
+            : (editing.id ? 'تحديث الاسم أو رقم الهاتف أو العنوان أو الرصيد الافتتاحي أو المندوب المسؤول.' : 'أدخل بيانات العميل الأساسية، بما في ذلك الرصيد الافتتاحي المنقول من النظام السابق.')}
           submitLabel={editing.id ? 'حفظ التعديلات' : 'إضافة العميل'}
           initialValues={editing}
           onClose={() => setEditing(null)}
@@ -200,7 +249,9 @@ export default function CustomersTab({ showToast, repFilter, isReadOnly = false,
             { name: 'address', label: 'عنوان العميل', placeholder: 'مثال: 10 شارع النصر، القاهرة' },
             { name: 'opening_balance', label: 'الرصيد الافتتاحي — مديونية سابقة على العميل (ج.م)', type: 'number', step: '0.01', placeholder: '0.00', help: 'المبلغ المستحق على العميل قبل بدء العمل على النظام' },
             { name: 'credit_limit', label: 'حد الائتمان (ج.م)', type: 'number', min: 0, step: '0.01', placeholder: '0 = بدون حد', help: 'اتركه 0 إذا لم يكن هناك حد أقصى للعميل' },
-            { name: 'representative_id', label: 'المندوب المسؤول', type: 'searchable', placeholder: 'اختر المندوب المسؤول عن العميل', searchPlaceholder: 'ابحث عن مندوب...', options: reps.map((r: any) => ({ value: r.id, label: r.name })) },
+            ...(scope === 'platform'
+              ? [{ name: 'platform', label: 'المنصة', type: 'select' as const, required: true, options: [{ value: 'cartona', label: PLATFORM_LABELS.cartona }, { value: 'maxab', label: PLATFORM_LABELS.maxab }] }]
+              : [{ name: 'representative_id', label: 'المندوب المسؤول', type: 'searchable' as const, placeholder: 'اختر المندوب المسؤول عن العميل', searchPlaceholder: 'ابحث عن مندوب...', options: reps.map((r: any) => ({ value: r.id, label: r.name })) }]),
           ]}
         />
       )}

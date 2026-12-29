@@ -21,7 +21,6 @@ import {
   matchCustomer,
   matchProduct,
   buildAliasUpsert,
-  pickDefaultRepId,
   type SourceApp,
   type InvoiceType,
   type SoldUnitType,
@@ -74,6 +73,7 @@ export default function MarketplaceImportModal({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [posting, setPosting] = useState(false)
   const [parsing, setParsing] = useState(false)
+  const [bulkRepId, setBulkRepId] = useState(defaultRepId || '')
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [result, setResult] = useState<{
     saved: number
@@ -211,9 +211,9 @@ export default function MarketplaceImportModal({
   }
 
   const resolveOrders = (parsed: ParsedOrder[], fallbackType: InvoiceType = invoiceType) => {
-    const fallbackRep = defaultRepId || pickDefaultRepId(reps)
+    const fallbackRep = defaultRepId || ''
     const resolved: OrderResolution[] = parsed.map((order, idx) => {
-      const customerMatch = matchCustomer(order, customers)
+      const customerMatch = matchCustomer(order, customers, platform)
       const duplicate = existingOrderKeys.has(`${platform}:${order.externalOrderId}`)
       const lines: LineResolution[] = order.lines.map((line) => {
         const m = matchProduct(line.externalName, platform, aliasRowsRef.current, products)
@@ -320,6 +320,12 @@ export default function MarketplaceImportModal({
     setOrders((prev) => prev.map((o) => (o.key === orderKey ? { ...o, ...patch } : o)))
   }
 
+  const applyRepToAllOrders = (repId: string) => {
+    setBulkRepId(repId)
+    if (!repId) return
+    setOrders((prev) => prev.map((o) => (isDuplicateNow(o) ? o : { ...o, repId })))
+  }
+
   // ─── Derived summary ──────────────────────────────────────────────────────────
   const isOutOfStockLine = useCallback((line: LineResolution): boolean => {
     if (!line.productId) return false
@@ -411,7 +417,9 @@ export default function MarketplaceImportModal({
     let failed = 0
     const errors: { externalOrderId: string; message: string }[] = []
     const customerCache = new Map<string, string>()
-    for (const c of customers) customerCache.set(customerKey(c.name, c.phone), c.id)
+    for (const c of customers) {
+      if (c.platform === platform) customerCache.set(customerKey(c.name, c.phone), c.id)
+    }
 
     for (let i = 0; i < readyOrders.length; i += 1) {
       const order = readyOrders[i]
@@ -430,7 +438,8 @@ export default function MarketplaceImportModal({
               name: order.customerName || 'عميل جديد',
               phone: order.phone,
               address: order.address || null,
-              representative_id: order.repId || null,
+              representative_id: null,
+              platform,
             })
             customerId = (created as { id: string }).id
             createdCustomerId = customerId
@@ -466,7 +475,7 @@ export default function MarketplaceImportModal({
         const importedNotes = String(order.notes || '').trim()
         const notes = [`استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'}`, importedNotes].filter(Boolean).join(' — ')
 
-        // The order starts in `preparing`; stock, invoices and custody are only
+        // The order starts in `confirming`; stock, invoices and custody are only
         // created by the lifecycle RPCs when the truck is loaded/posted.
         const { data: inserted, error: orderError } = await supabase
           .from('marketplace_orders')
@@ -478,7 +487,7 @@ export default function MarketplaceImportModal({
             rep_id: order.repId || null,
             order_date: order.date || getTodayISO(),
             invoice_type: order.invoiceType,
-            stage: 'preparing',
+            stage: 'confirming',
             total_amount: netAmount,
             discount_amount: discountAmount,
             app_settled_amount: downPayment,
@@ -506,7 +515,7 @@ export default function MarketplaceImportModal({
         }
         saved += 1
 
-        // Learn aliases only for orders that actually posted (best-effort).
+        // Learn aliases for every successfully imported order (best-effort).
         for (const resolutionLine of order.lines) {
           if (resolutionLine.productId && resolutionLine.matchType !== 'exact') {
             await persistAlias(platform, resolutionLine.externalName, resolutionLine.productId, resolutionLine.soldUnitType)
@@ -541,7 +550,7 @@ export default function MarketplaceImportModal({
       // the new orders appear and a same-session re-upload is flagged.
       void queryClient.invalidateQueries({ queryKey: ['marketplace-orders'] })
       void queryClient.invalidateQueries({ queryKey: ['imported-external-order-keys'] })
-      onSaved(`تم استيراد ${saved} طلب إلى مرحلة التجهيز${failed ? ` — فشل ${failed}` : ''}`)
+      onSaved(`تم استيراد ${saved} طلب إلى مرحلة التأكيد${failed ? ` — فشل ${failed}` : ''}`)
     }
   }
 
@@ -596,10 +605,10 @@ export default function MarketplaceImportModal({
         <div className="space-y-4 text-center">
           <div className="text-5xl">{result.failed === 0 ? '✅' : '⚠️'}</div>
           <p className="text-sm font-bold text-slate-800">
-            تم حفظ <span className="num text-emerald-700">{result.saved}</span> طلب في مرحلة التجهيز بنجاح
+            تم حفظ <span className="num text-emerald-700">{result.saved}</span> طلب في مرحلة التأكيد بنجاح
             {result.failed > 0 && <> — تعذّر حفظ <span className="num text-rose-600">{result.failed}</span></>}
           </p>
-          <p className="text-xs text-slate-500">ستظهر الطلبات في «فواتير كرتونة ← دورة الطلبات» (للمدير) لبدء التحميل والتسليم. لم تُمس المخزون أو الفواتير بعد.</p>
+          <p className="text-xs text-slate-500">ستظهر الطلبات في «مبيعات المنصات ← دورة الطلبات» (للمدير) لبدء التحميل والتسليم. لم تُمس المخزون أو الفواتير بعد.</p>
           {result.errors.length > 0 && (
             <div className="max-h-56 space-y-1.5 overflow-auto rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-start">
               <p className="text-xs font-bold text-rose-800">سبب فشل كل طلب:</p>
@@ -618,9 +627,9 @@ export default function MarketplaceImportModal({
   return (
     <Modal
       title={title}
-      subtitle="استورد ملف إكسل/CSV من كرتونة أو مكسب، راجع الربط، ثم احفظ الطلبات في مرحلة التجهيز لبدء دورة التحميل والتسليم."
+      subtitle="استورد ملف إكسل/CSV من كرتونة أو مكسب، راجع الربط، ثم احفظ الطلبات في مرحلة التأكيد لبدء دورة التسليم."
       size="full"
-      onClose={posting ? () => {} : onClose}
+      onClose={posting || parsing ? () => {} : onClose}
       footer={
         <div className="flex w-full flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="text-xs font-bold text-slate-600">
@@ -629,7 +638,10 @@ export default function MarketplaceImportModal({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" onClick={onClose} disabled={posting} className="app-btn app-btn-ghost px-4 text-xs">إلغاء</button>
+            <button type="button" onClick={onClose} disabled={posting || parsing} className="app-btn app-btn-ghost px-4 text-xs">إلغاء</button>
+            {step === 2 && (
+              <button type="button" onClick={() => setStep(1)} disabled={posting} className="app-btn app-btn-ghost px-4 text-xs">رجوع</button>
+            )}
             {step === 2 && (
               <button
                 type="button"
@@ -660,7 +672,7 @@ export default function MarketplaceImportModal({
 
       {parseWarnings.length > 0 && step !== 1 && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-xs font-bold text-amber-800 space-y-1">
-          <p>تم تجاهل بعض الملفات/الطلبات:</p>
+          <p>ملاحظات الاستيراد:</p>
           {parseWarnings.map((w, i) => <p key={i} className="font-semibold" dir="auto">{w}</p>)}
         </div>
       )}
@@ -718,11 +730,14 @@ export default function MarketplaceImportModal({
               ref={inputRef}
               type="file"
               accept=".xlsx,.xls,.csv"
-            multiple
+              multiple
+              disabled={parsing}
               className="hidden"
               onChange={(e) => { const files = Array.from(e.target.files ?? []); if (files.length > 0) void handleFiles(files); e.currentTarget.value = '' }}
             />
-            <button type="button" onClick={() => inputRef.current?.click()} className="app-btn app-btn-primary px-5 text-xs font-bold">اختيار ملف</button>
+            <button type="button" onClick={() => inputRef.current?.click()} disabled={parsing} className="app-btn app-btn-primary px-5 text-xs font-bold">
+              {parsing ? 'جارٍ قراءة الملف...' : 'اختيار ملف'}
+            </button>
             {fileName && <p className="text-xs text-slate-500">الملف: {fileName}</p>}
             {parseError && (
               <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-sm text-rose-700 font-medium">{parseError}</div>
@@ -753,6 +768,23 @@ export default function MarketplaceImportModal({
               </div>
             ))}
           </div>
+
+          {orders.some((o) => !isDuplicateNow(o) && !o.repId) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5">
+              <span className="text-xs font-bold text-amber-900">
+                توجد طلبات بدون مندوب — اختر مندوباً لتطبيقه على جميع الطلبات غير المكررة:
+              </span>
+              <div className="w-full sm:w-64">
+                <SearchableSelect
+                  options={toSearchableOptions(reps)}
+                  value={bulkRepId}
+                  onChange={applyRepToAllOrders}
+                  placeholder="تعيين مندوب للجميع..."
+                  searchPlaceholder="ابحث عن مندوب..."
+                />
+              </div>
+            </div>
+          )}
 
           {!aliasLoaded && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-bold text-slate-600">
@@ -835,8 +867,17 @@ export default function MarketplaceImportModal({
                       {isDuplicateNow(order) && (
                         <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold">مكرر سابقاً</span>
                       )}
-                      {!order.lines.every((l) => l.productId) && !isDuplicateNow(order) && (
+                      {!isDuplicateNow(order) && order.lines.length === 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">بدون أصناف</span>
+                      )}
+                      {!order.lines.every((l) => l.productId || isOutOfStockLine(l)) && !isDuplicateNow(order) && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">يحتاج ربط صنف</span>
+                      )}
+                      {!isDuplicateNow(order) && order.lines.length > 0 && order.lines.every((l) => l.productId || isOutOfStockLine(l)) && !orderValuesValid(order) && (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold">بيانات غير صالحة</span>
+                      )}
+                      {!isDuplicateNow(order) && !order.repId && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">بدون مندوب</span>
                       )}
                       {order.discountAmount > 0 && (
                         <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 border border-orange-200 text-[10px] font-bold">
@@ -866,18 +907,19 @@ export default function MarketplaceImportModal({
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="block text-[11px] font-bold text-slate-600 mb-1">العميل</label>
-                          {order.autoCreateCustomer ? (
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-slate-700">{order.customerName || 'عميل جديد'}</span>
-                              <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
-                                <input
-                                  type="checkbox"
-                                  checked={order.autoCreateCustomer}
-                                  onChange={(e) => patchOrder(order.key, { autoCreateCustomer: e.target.checked })}
-                                  className="h-3.5 w-3.5 accent-[var(--primary)]"
-                                />
-                                إنشاء تلقائي
-                              </label>
+                          {order.autoCreateCustomer && !order.customerId ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs text-slate-700">
+                                {order.customerName || 'عميل جديد'}
+                                {order.phone ? <span dir="ltr" className="text-slate-400 ms-1">({order.phone})</span> : null}
+                              </span>
+                              <button
+                                type="button"
+                                className="text-[11px] font-bold text-[var(--primary)] underline"
+                                onClick={() => patchOrder(order.key, { autoCreateCustomer: false })}
+                              >
+                                اختيار يدوي
+                              </button>
                             </div>
                           ) : (
                             <SearchableSelect
@@ -948,14 +990,16 @@ export default function MarketplaceImportModal({
                       <div className="space-y-2">
                         {order.lines.map((line, lineIdx) => {
                           const outOfStock = isOutOfStockLine(line)
+                          const product = productById.get(line.productId)
                           return (
                             <div key={`${order.key}-${lineIdx}`} className={`rounded-lg border p-2.5 space-y-2 ${outOfStock ? 'border-rose-200 bg-rose-50/40 opacity-80' : 'border-slate-200 bg-slate-50/50'}`}>
-                              <div className="flex items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <span className="text-xs text-slate-600 truncate">من الملف: {line.externalName}</span>
                                 <div className="flex items-center gap-2">
                                   {outOfStock && <span className="text-[10px] font-bold text-rose-600">رصيد المخزون 0 — يُحمّل عند التوفير</span>}
                                   {!outOfStock && line.matchType === 'exact' && <span className="text-[10px] font-bold text-emerald-600">مطابق تلقائيًا</span>}
                                   {!outOfStock && line.matchType === 'suggested' && <span className="text-[10px] font-bold text-blue-600">مقترح — أكّد الاختيار</span>}
+                                  {!outOfStock && line.matchType === 'none' && <span className="text-[10px] font-bold text-amber-600">يحتاج ربط</span>}
                                 </div>
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
@@ -977,7 +1021,32 @@ export default function MarketplaceImportModal({
                                     }}
                                   />
                                 </div>
+                                <div className="sm:col-span-2">
+                                  <label className="block text-[10px] font-bold text-slate-500 mb-1">الكمية</label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    className="app-input num text-sm !py-1.5"
+                                    dir="ltr"
+                                    value={line.qty}
+                                    onChange={(e) => patchLine(order.key, lineIdx, { qty: Number(e.target.value) })}
+                                  />
+                                </div>
+                                <div className="sm:col-span-2">
+                                  <label className="block text-[10px] font-bold text-slate-500 mb-1">السعر</label>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    className="app-input num text-sm !py-1.5"
+                                    dir="ltr"
+                                    value={line.unitPrice}
+                                    onChange={(e) => patchLine(order.key, lineIdx, { unitPrice: Number(e.target.value) })}
+                                  />
+                                </div>
                                 <div className="sm:col-span-3">
+                                  <label className="block text-[10px] font-bold text-slate-500 mb-1">نوع البيع</label>
                                   <div className="flex gap-1">
                                     {(['package', 'unit'] as SoldUnitType[]).map((u) => (
                                       <button
@@ -987,12 +1056,21 @@ export default function MarketplaceImportModal({
                                           patchLine(order.key, lineIdx, { soldUnitType: u })
                                           if (line.productId) void persistAlias(platform, line.externalName, line.productId, u)
                                         }}
-                                        className={`app-btn app-btn-ghost app-btn-sm px-3 py-1 text-xs text-slate-700 border border-slate-200 ${line.soldUnitType === u ? 'app-btn-primary text-white border-transparent' : ''}`}
+                                        className={`flex-1 rounded-lg border px-2 py-1.5 text-[11px] font-bold transition-colors ${
+                                          line.soldUnitType === u
+                                            ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                        }`}
                                       >
                                         {u === 'package' ? 'باكتة' : 'قطعة'}
                                       </button>
                                     ))}
                                   </div>
+                                  {product && (
+                                    <div className="mt-1 text-[10px] text-slate-400">
+                                      {line.soldUnitType === 'package' ? (product.package_unit || 'باكتة') : (product.unit || 'وحدة')}
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             </div>

@@ -6,56 +6,117 @@ import {
   useRecordDeliveryOutcome,
   type MarketplaceOrder,
 } from '@/features/sales/useOrderLifecycle'
+import { platformLabel } from '@/features/sales/platforms'
 
 const toPiastresLocal = (value: number) => Math.round((Number.isFinite(value) ? value : 0) * 100)
+const round2 = (value: number) => Math.round(value * 100) / 100
 const formatQty = (value: number) => String(Math.round(value * 10000) / 10000)
+
+function buildInitialQuantities(order: MarketplaceOrder): Record<string, string> {
+  const initial: Record<string, string> = {}
+  for (const line of order.lines) {
+    const qty = Number(line.delivered_qty) > 0 ? Number(line.delivered_qty) : Number(line.ordered_qty)
+    initial[line.id] = formatQty(qty)
+  }
+  return initial
+}
+
+/**
+ * Mirrors the database RPC math: each line gross is rounded to piasters before
+ * summing, with proportional discount applied on the delivered subtotal.
+ */
+function computeDeliveredTotals(order: MarketplaceOrder, quantities: Record<string, string>) {
+  let orderedGross = 0
+  let deliveredGross = 0
+  for (const line of order.lines) {
+    const ordered = Number(line.ordered_qty) || 0
+    const delivered = Math.max(0, Math.min(ordered, Number(quantities[line.id]) || 0))
+    const price = Number(line.unit_price) || 0
+    orderedGross += round2(ordered * price)
+    deliveredGross += round2(delivered * price)
+  }
+  const discount = orderedGross > 0
+    ? round2(((Number(order.discount_amount) || 0) * deliveredGross) / orderedGross)
+    : 0
+  const net = Math.max(0, round2(deliveredGross - discount))
+  return { orderedGross: round2(orderedGross), deliveredGross: round2(deliveredGross), discount, net }
+}
+
+function orderHasSavedCashOutcome(order: MarketplaceOrder): boolean {
+  return order.stage !== 'delivery' || Boolean(order.outcome_at) || Number(order.driver_cash_amount) > 0
+}
+
+function computeInitialDriverCash(
+  order: MarketplaceOrder,
+  initialQuantities: Record<string, string>,
+  initialAppSettled: number
+): string {
+  if (orderHasSavedCashOutcome(order)) {
+    return String(Number(order.driver_cash_amount) || 0)
+  }
+  // Never force a misleading cash collection amount onto credit invoices.
+  if (order.invoice_type === 'credit') {
+    return '0'
+  }
+  const { net } = computeDeliveredTotals(order, initialQuantities)
+  return String(Math.max(0, round2(net - Math.max(0, initialAppSettled))))
+}
 
 export default function DeliveryOutcomeModal({
   order,
   productById,
+  employeeId,
   onClose,
   onSaved,
 }: {
   order: MarketplaceOrder
   productById: Map<string, Product>
+  employeeId?: string
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const recordOutcome = useRecordDeliveryOutcome()
 
-  const [quantities, setQuantities] = useState<Record<string, string>>(() => {
-    const initial: Record<string, string> = {}
-    for (const line of order.lines) {
-      const qty = Number(line.delivered_qty) > 0 ? Number(line.delivered_qty) : Number(line.ordered_qty)
-      initial[line.id] = formatQty(qty)
-    }
-    return initial
-  })
-  const [driverCash, setDriverCash] = useState(String(Number(order.driver_cash_amount) || 0))
-  const [appSettled, setAppSettled] = useState(String(Number(order.app_settled_amount) || 0))
+  const initQuantities = () => buildInitialQuantities(order)
+  const initAppSettled = () => Number(order.app_settled_amount) || 0
+
+  const [prevOrderId, setPrevOrderId] = useState(order.id)
+  const [quantities, setQuantities] = useState<Record<string, string>>(initQuantities)
+  const [appSettled, setAppSettled] = useState(() => String(initAppSettled()))
+  const [driverCash, setDriverCash] = useState(() =>
+    computeInitialDriverCash(order, initQuantities(), initAppSettled())
+  )
+  const [isCashManuallyEdited, setIsCashManuallyEdited] = useState(false)
   const [error, setError] = useState('')
 
+  // Reset all local fields (including manual-edit dirty flag) if the modal stays mounted across orders.
+  if (order.id !== prevOrderId) {
+    const nextQty = buildInitialQuantities(order)
+    const nextApp = Number(order.app_settled_amount) || 0
+    setPrevOrderId(order.id)
+    setQuantities(nextQty)
+    setAppSettled(String(nextApp))
+    setDriverCash(computeInitialDriverCash(order, nextQty, nextApp))
+    setIsCashManuallyEdited(false)
+    setError('')
+  }
+
+  const hasSavedCashOutcome = orderHasSavedCashOutcome(order)
+  const shouldAutoFillCash = !hasSavedCashOutcome && order.invoice_type !== 'credit'
+
   const totals = useMemo(() => {
-    // Mirror the RPC: each line gross is rounded to piasters before summing,
-    // so the modal validation and the database never drift by a cent.
-    const round2 = (value: number) => Math.round(value * 100) / 100
-    let orderedGross = 0
-    let deliveredGross = 0
-    for (const line of order.lines) {
-      const ordered = Number(line.ordered_qty) || 0
-      const delivered = Math.max(0, Math.min(ordered, Number(quantities[line.id]) || 0))
-      const price = Number(line.unit_price) || 0
-      orderedGross += round2(ordered * price)
-      deliveredGross += round2(delivered * price)
-    }
-    const discount = orderedGross > 0
-      ? Math.round(((Number(order.discount_amount) || 0) * deliveredGross / orderedGross) * 100) / 100
-      : 0
-    const net = Math.max(0, Math.round((deliveredGross - discount) * 100) / 100)
+    const base = computeDeliveredTotals(order, quantities)
     const collected = Math.max(0, Number(driverCash) || 0) + Math.max(0, Number(appSettled) || 0)
-    const remaining = Math.round((net - collected) * 100) / 100
-    return { orderedGross, deliveredGross, discount, net, collected, remaining }
+    const remaining = round2(base.net - collected)
+    return { ...base, collected, remaining }
   }, [order, quantities, driverCash, appSettled])
+
+  const suggestedCash = useMemo(
+    () => Math.max(0, round2(totals.net - Math.max(0, Number(appSettled) || 0))),
+    [totals.net, appSettled]
+  )
+
+  const cashDiffersFromSuggested = Math.abs((Number(driverCash) || 0) - suggestedCash) > 0.009
 
   const lineName = (productId: string) => productById.get(productId)?.name_ar || 'صنف غير معروف'
   const lineUnit = (productId: string, soldUnitType: string, unitLabel: string | null) => {
@@ -65,16 +126,45 @@ export default function DeliveryOutcomeModal({
     return product?.unit || ''
   }
 
+  const syncAutoCash = (nextQuantities: Record<string, string>, nextAppRaw: string) => {
+    if (!shouldAutoFillCash || isCashManuallyEdited) return
+    const { net } = computeDeliveredTotals(order, nextQuantities)
+    const nextApp = Math.max(0, Number(nextAppRaw) || 0)
+    setDriverCash(String(Math.max(0, round2(net - nextApp))))
+  }
+
   // Keep the raw text while typing (so "1." stays "1."); clamp + reformat on
   // blur, and clamp again at submit. Totals already clamp when computing.
   const setDelivered = (lineId: string, raw: string) => {
-    setQuantities((prev) => ({ ...prev, [lineId]: raw }))
+    const nextQuantities = { ...quantities, [lineId]: raw }
+    setQuantities(nextQuantities)
+    syncAutoCash(nextQuantities, appSettled)
   }
 
   const normalizeDelivered = (lineId: string, ordered: number, raw: string) => {
     const parsed = Number(raw)
     const normalized = Number.isFinite(parsed) ? Math.max(0, Math.min(ordered, parsed)) : 0
-    setQuantities((prev) => ({ ...prev, [lineId]: raw === '' ? '' : formatQty(normalized) }))
+    const nextQuantities = {
+      ...quantities,
+      [lineId]: raw === '' ? '' : formatQty(normalized),
+    }
+    setQuantities(nextQuantities)
+    syncAutoCash(nextQuantities, appSettled)
+  }
+
+  const handleDriverCashChange = (raw: string) => {
+    setDriverCash(raw)
+    setIsCashManuallyEdited(true)
+  }
+
+  const handleAppSettledChange = (raw: string) => {
+    setAppSettled(raw)
+    syncAutoCash(quantities, raw)
+  }
+
+  const resetCashToNet = () => {
+    setDriverCash(String(suggestedCash))
+    setIsCashManuallyEdited(false)
   }
 
   const submit = () => {
@@ -105,6 +195,7 @@ export default function DeliveryOutcomeModal({
         lines,
         driverCash: Math.max(0, Number(driverCash) || 0),
         appSettled: Math.max(0, Number(appSettled) || 0),
+        employeeId,
       },
       {
         onSuccess: () => {
@@ -118,12 +209,12 @@ export default function DeliveryOutcomeModal({
 
   return (
     <Modal
-      title={`نتيجة تسليم ${order.source_app === 'cartona' ? 'كرتونة' : 'مكسب'} — ${order.external_order_id}`}
+      title={`نتيجة تسليم ${platformLabel(order.source_app)} — ${order.external_order_id}`}
       subtitle="سجّل الكميات المسلّمة فعلياً وتفاصيل التحصيل. الأصناف غير المسلّمة تُرجع للمخزن تلقائياً."
-      onClose={onClose}
+      onClose={recordOutcome.isPending ? () => {} : onClose}
       wide
       footer={(
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-bold text-slate-600">
             الصافي: <span className="num font-extrabold text-slate-900">{formatMoney(totals.net)}</span>
             {' — '}
@@ -205,18 +296,32 @@ export default function DeliveryOutcomeModal({
         </div>
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block">
-            <span className="mb-1 block text-[11px] font-bold text-slate-600">نقدية محصّلة مع المندوب (ج.م)</span>
+          <div className="block">
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
+              <label htmlFor="outcome-driver-cash" className="text-[11px] font-bold text-slate-600">
+                نقدية محصلة مع المندوب (ج.م)
+              </label>
+              {(isCashManuallyEdited || cashDiffersFromSuggested) && !hasSavedCashOutcome && (
+                <button
+                  type="button"
+                  onClick={resetCashToNet}
+                  className="text-[10px] font-bold text-[#1a4971] hover:underline"
+                >
+                  إعادة تعبئة الصافي ({formatMoney(suggestedCash, { withCurrency: false })})
+                </button>
+              )}
+            </div>
             <input
+              id="outcome-driver-cash"
               type="number"
               min={0}
               step="0.01"
               value={driverCash}
-              onChange={(e) => setDriverCash(e.target.value)}
+              onChange={(e) => handleDriverCashChange(e.target.value)}
               className="app-input font-num text-sm"
               dir="ltr"
             />
-          </label>
+          </div>
           <label className="block">
             <span className="mb-1 block text-[11px] font-bold text-slate-600">تسوية المنصة / التطبيق (ج.م)</span>
             <input
@@ -224,7 +329,7 @@ export default function DeliveryOutcomeModal({
               min={0}
               step="0.01"
               value={appSettled}
-              onChange={(e) => setAppSettled(e.target.value)}
+              onChange={(e) => handleAppSettledChange(e.target.value)}
               className="app-input font-num text-sm"
               dir="ltr"
             />

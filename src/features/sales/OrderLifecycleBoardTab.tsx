@@ -1,43 +1,74 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import PageHeader from '@/shared/ui/PageHeader'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
 import { formatMoney, formatNumber } from '@/shared/lib/format'
+import { supabase } from '@/shared/lib/supabase'
 import { useSettings } from '@/features/settings/useSettings'
 import { useProducts } from '@/features/products/useProducts'
+import { useEmployees } from '@/features/hr/useHr'
 import { useCustomers } from '@/features/sales/useInvoices'
 import {
+  CANCELLED_STAGE,
   ORDER_STAGES,
   ORDER_STAGE_HINTS,
   ORDER_STAGE_LABELS,
-  useAssignOrdersToLoading,
+  formatPrepRef,
   orderDisplayTotal,
+  useAssignOrderDriver,
+  useAssignOrdersToLoading,
+  useCancelMarketplaceOrder,
+  useConfirmMarketplaceOrders,
+  useCreateManagerCashHandover,
+  useCreateMarketplacePickWave,
+  useDeleteMarketplaceOrder,
+  useMarketplaceCashHandovers,
   useMarketplaceOrders,
+  useMarketplacePickWaves,
   usePostCustodyOrders,
+  useQuickUpdateCustomerPhone,
   useRecordDeliveryOutcome,
+  useRecordMarketplaceOrderCall,
+  useReorderLoadingOrders,
   useRepCustodyBalances,
   useStartOrdersDelivery,
   type MarketplaceOrder,
-  type OrderStage,
+  type OrderStageWithCancelled,
 } from '@/features/sales/useOrderLifecycle'
 import DeliveryOutcomeModal from '@/features/sales/DeliveryOutcomeModal'
+import MarketplaceOrderDetailsModal, {
+  type MarketplaceOrderCustomerInfo,
+} from '@/features/sales/MarketplaceOrderDetailsModal'
 import { printLoadingSheet, type LoadingSheetOrder } from '@/features/sales/loadingSheetPrint'
+import { printPickWaveSheet, type PickWaveSheetLine } from '@/features/sales/pickWaveSheetPrint'
+import { printReturnSettlement } from '@/features/sales/returnSettlementPrint'
+import { printSafeHandover } from '@/features/sales/safeHandoverPrint'
+import { platformLabel, platformMatches, type PlatformFilter } from '@/features/sales/platforms'
 
-const stageBadgeClass: Record<OrderStage, string> = {
+const ALL_STAGES: OrderStageWithCancelled[] = [...ORDER_STAGES, CANCELLED_STAGE]
+
+const stageBadgeClass: Record<OrderStageWithCancelled, string> = {
+  confirming: 'bg-amber-50 text-amber-800 border-amber-200',
   preparing: 'bg-slate-100 text-slate-700 border-slate-200',
   loading: 'bg-sky-50 text-sky-800 border-sky-200',
   delivery: 'bg-indigo-50 text-indigo-800 border-indigo-200',
-  outcome: 'bg-amber-50 text-amber-800 border-amber-200',
+  outcome: 'bg-orange-50 text-orange-800 border-orange-200',
   in_custody: 'bg-violet-50 text-violet-800 border-violet-200',
   posted: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  cancelled: 'bg-rose-50 text-rose-800 border-rose-200',
 }
 
-const platformLabel = (app: string) =>
-  app === 'cartona' ? 'كرتونة' : app === 'maxab' ? 'مكسب' : app
+const CALL_STATUS_LABELS: Record<string, string> = {
+  pending: 'لم يتم الاتصال',
+  answered: 'تم الرد',
+  no_answer: 'لا رد',
+  scheduled: 'موعد لاحق',
+}
 
 const formatDate = (value?: string | null) =>
   value ? new Date(value).toLocaleDateString('ar-EG') : '-'
+const sheetDir = () => (document.documentElement.dir === 'ltr' ? 'ltr' : 'rtl')
 
-function StageBadge({ stage }: { stage: OrderStage }) {
+function StageBadge({ stage }: { stage: OrderStageWithCancelled }) {
   return (
     <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${stageBadgeClass[stage]}`}>
       {ORDER_STAGE_LABELS[stage]}
@@ -45,42 +76,106 @@ function StageBadge({ stage }: { stage: OrderStage }) {
   )
 }
 
+function GripIcon() {
+  return (
+    <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="9" cy="6" r="1.6" />
+      <circle cx="15" cy="6" r="1.6" />
+      <circle cx="9" cy="12" r="1.6" />
+      <circle cx="15" cy="12" r="1.6" />
+      <circle cx="9" cy="18" r="1.6" />
+      <circle cx="15" cy="18" r="1.6" />
+    </svg>
+  )
+}
+
+function PhoneIcon() {
+  return (
+    <svg className="h-3 w-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92Z" />
+    </svg>
+  )
+}
+
+function sortByLoadingSequence(a: MarketplaceOrder, b: MarketplaceOrder): number {
+  const seqA = typeof a.loading_sequence === 'number' && a.loading_sequence > 0 ? a.loading_sequence : Number.MAX_SAFE_INTEGER
+  const seqB = typeof b.loading_sequence === 'number' && b.loading_sequence > 0 ? b.loading_sequence : Number.MAX_SAFE_INTEGER
+  if (seqA !== seqB) return seqA - seqB
+  const timeA = a.assigned_at || a.created_at || ''
+  const timeB = b.assigned_at || b.created_at || ''
+  if (timeA !== timeB) return timeA.localeCompare(timeB)
+  return a.id.localeCompare(b.id)
+}
+
 export default function OrderLifecycleBoardTab({
   repFilter,
   reps,
   showToast,
   embedded = false,
+  platformFilter = 'all',
 }: {
   repFilter: string
   reps: { id: string; name: string }[]
   showToast: (message: string) => void
   embedded?: boolean
+  platformFilter?: PlatformFilter
 }) {
   const { data: orders = [], isLoading, error } = useMarketplaceOrders()
+  const { data: prepSheets = [] } = useMarketplacePickWaves()
+  const { data: handovers = [] } = useMarketplaceCashHandovers()
   const { data: products = [] } = useProducts()
+  const { data: employees = [] } = useEmployees()
   const { data: customers = [] } = useCustomers()
   const { data: settings } = useSettings()
   const { data: custodyBalances = [] } = useRepCustodyBalances()
 
+  const confirmOrders = useConfirmMarketplaceOrders()
+  const cancelOrder = useCancelMarketplaceOrder()
+  const deleteOrder = useDeleteMarketplaceOrder()
+  const recordCall = useRecordMarketplaceOrderCall()
+  const createPrepSheet = useCreateMarketplacePickWave()
+  const createHandover = useCreateManagerCashHandover()
   const assignToLoading = useAssignOrdersToLoading()
+  const assignOrderDriver = useAssignOrderDriver()
+  const reorderLoading = useReorderLoadingOrders()
+  const quickUpdatePhone = useQuickUpdateCustomerPhone()
   const startDelivery = useStartOrdersDelivery()
   const recordOutcome = useRecordDeliveryOutcome()
   const postCustody = usePostCustodyOrders()
 
-  const [activeStage, setActiveStage] = useState<OrderStage>('preparing')
+  const [activeStage, setActiveStage] = useState<OrderStageWithCancelled>('confirming')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<string[]>([])
-  const [assignRepId, setAssignRepId] = useState(repFilter !== 'all' ? repFilter : '')
+  const [selectedPrepId, setSelectedPrepId] = useState('')
+  const [handoverRepId, setHandoverRepId] = useState(repFilter !== 'all' ? repFilter : '')
+  const [actorEmployeeId, setActorEmployeeId] = useState('')
   const [outcomeOrder, setOutcomeOrder] = useState<MarketplaceOrder | null>(null)
+  const [detailOrderId, setDetailOrderId] = useState<string | null>(null)
+  const [editingPhoneOrderId, setEditingPhoneOrderId] = useState<string | null>(null)
+  const [editingPhoneDraft, setEditingPhoneDraft] = useState('')
+  const [loadingOrderOverride, setLoadingOrderOverride] = useState<string[] | null>(null)
+  const [draggedOrderId, setDraggedOrderId] = useState<string | null>(null)
+  const [dragOverOrderId, setDragOverOrderId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const justDraggedRef = useRef(false)
 
-  // Keep the assign-rep picker in sync with the global rep filter using the
-  // render-adjust pattern (no effect-driven setState).
+  // Keep rep pickers in sync with the global rep filter (render-adjust pattern).
   const [prevRepFilter, setPrevRepFilter] = useState(repFilter)
   if (repFilter !== prevRepFilter) {
     setPrevRepFilter(repFilter)
-    setAssignRepId(repFilter !== 'all' ? repFilter : '')
+    const next = repFilter !== 'all' ? repFilter : ''
+    setHandoverRepId(next)
   }
+
+  // Clear selection when the parent platform filter changes.
+  const [prevPlatformFilter, setPrevPlatformFilter] = useState(platformFilter)
+  if (platformFilter !== prevPlatformFilter) {
+    setPrevPlatformFilter(platformFilter)
+    setSelected([])
+  }
+
+  const employeeId = actorEmployeeId || undefined
+  const companyName = settings?.title || 'المؤسسة المصرية لتوزيع المواد الغذائية'
 
   const productById = useMemo(() => {
     const map = new Map<string, (typeof products)[number]>()
@@ -88,11 +183,35 @@ export default function OrderLifecycleBoardTab({
     return map
   }, [products])
 
-  const customerName = useMemo(() => {
+  const productNameById = useMemo(() => {
     const map = new Map<string, string>()
-    for (const customer of customers as { id: string; name: string }[]) map.set(customer.id, customer.name)
-    return (id: string | null) => (id ? map.get(id) || '-' : '-')
+    for (const product of products) map.set(product.id, product.name_ar)
+    return map
+  }, [products])
+
+  const customerById = useMemo(() => {
+    const map = new Map<string, MarketplaceOrderCustomerInfo>()
+    for (const customer of customers as MarketplaceOrderCustomerInfo[]) {
+      map.set(customer.id, customer)
+    }
+    return map
   }, [customers])
+
+  const customerName = useMemo(() => {
+    return (id: string | null) => (id ? customerById.get(id)?.name || '-' : '-')
+  }, [customerById])
+
+  const customerPhone = useMemo(() => {
+    return (id: string | null) => (id ? (customerById.get(id)?.phone || '').trim() : '')
+  }, [customerById])
+
+  const customerAddress = useMemo(() => {
+    return (id: string | null) => {
+      if (!id) return 'غير مسجل'
+      const addr = (customerById.get(id)?.address || '').trim()
+      return addr || 'غير مسجل'
+    }
+  }, [customerById])
 
   const repName = useMemo(() => {
     const map = new Map<string, string>()
@@ -100,20 +219,64 @@ export default function OrderLifecycleBoardTab({
     return (id: string | null) => (id ? map.get(id) || '-' : '-')
   }, [reps])
 
+  const ordersById = useMemo(() => {
+    const map = new Map<string, MarketplaceOrder>()
+    for (const order of orders) map.set(order.id, order)
+    return map
+  }, [orders])
+
+  const recentPrepSheets = useMemo(
+    () => [...prepSheets].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')),
+    [prepSheets]
+  )
+  const recentHandovers = useMemo(
+    () => [...handovers].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || '')),
+    [handovers]
+  )
+
+  const scopedOrders = useMemo(
+    () => orders.filter((order) => platformMatches(order.source_app, platformFilter)),
+    [orders, platformFilter]
+  )
+
   const counts = useMemo(() => {
-    const base: Record<OrderStage, number> = {
-      preparing: 0, loading: 0, delivery: 0, outcome: 0, in_custody: 0, posted: 0,
+    const base: Record<OrderStageWithCancelled, number> = {
+      confirming: 0, preparing: 0, loading: 0, delivery: 0,
+      outcome: 0, in_custody: 0, posted: 0, cancelled: 0,
     }
-    for (const order of orders) {
+    for (const order of scopedOrders) {
       if (repFilter !== 'all' && order.rep_id !== repFilter) continue
       base[order.stage] = (base[order.stage] || 0) + 1
     }
     return base
-  }, [orders, repFilter])
+  }, [scopedOrders, repFilter])
+
+  // Full ordered list of all loading orders (preserves persisted DB sequence
+  // plus optimistic local reorder override).
+  const allLoadingOrdersSorted = useMemo(() => {
+    const base = orders.filter((order) => order.stage === 'loading').slice().sort(sortByLoadingSequence)
+    if (!loadingOrderOverride || loadingOrderOverride.length === 0) return base
+    const rank = new Map<string, number>()
+    loadingOrderOverride.forEach((id, idx) => rank.set(id, idx))
+    return base.slice().sort((a, b) => {
+      const rankA = rank.has(a.id) ? (rank.get(a.id) as number) : Number.MAX_SAFE_INTEGER
+      const rankB = rank.has(b.id) ? (rank.get(b.id) as number) : Number.MAX_SAFE_INTEGER
+      if (rankA !== rankB) return rankA - rankB
+      return sortByLoadingSequence(a, b)
+    })
+  }, [orders, loadingOrderOverride])
+
+  const loadingSequenceById = useMemo(() => {
+    const map = new Map<string, number>()
+    allLoadingOrdersSorted.forEach((order, idx) => {
+      map.set(order.id, idx + 1)
+    })
+    return map
+  }, [allLoadingOrdersSorted])
 
   const stageRows = useMemo(() => {
     const needle = search.trim().toLowerCase()
-    return orders.filter((order) => {
+    const filtered = scopedOrders.filter((order) => {
       if (order.stage !== activeStage) return false
       if (repFilter !== 'all' && order.rep_id !== repFilter) return false
       if (!needle) return true
@@ -121,11 +284,22 @@ export default function OrderLifecycleBoardTab({
         order.external_order_id,
         order.source_app,
         customerName(order.customer_id),
+        customerPhone(order.customer_id),
+        customerAddress(order.customer_id),
         repName(order.rep_id),
+        order.call_note || '',
       ].join(' ').toLowerCase()
       return haystack.includes(needle)
     })
-  }, [orders, activeStage, repFilter, search, customerName, repName])
+    if (activeStage === 'loading') {
+      return filtered.slice().sort((a, b) => {
+        const seqA = loadingSequenceById.get(a.id) ?? Number.MAX_SAFE_INTEGER
+        const seqB = loadingSequenceById.get(b.id) ?? Number.MAX_SAFE_INTEGER
+        return seqA - seqB
+      })
+    }
+    return filtered
+  }, [scopedOrders, activeStage, repFilter, search, customerName, customerPhone, customerAddress, repName, loadingSequenceById])
 
   const selectedSet = useMemo(() => new Set(selected), [selected])
   const isSelected = (id: string) => selectedSet.has(id)
@@ -134,30 +308,89 @@ export default function OrderLifecycleBoardTab({
   }
   const selectAllCurrent = () => setSelected(stageRows.map((row) => row.id))
   const clearSelection = () => setSelected([])
-  const changeStage = (stage: OrderStage) => {
+  const changeStage = (stage: OrderStageWithCancelled) => {
     setActiveStage(stage)
+    setEditingPhoneOrderId(null)
     clearSelection()
   }
 
-  const actionable = activeStage !== 'posted'
-  // Selection is always intersected with the currently visible rows so stale
-  // ids (e.g. from a previous search) can never hit a stage RPC.
   const selectedRows = useMemo(
     () => stageRows.filter((row) => selectedSet.has(row.id)),
     [stageRows, selectedSet]
   )
-  const actionIds = selectedRows.length > 0 ? selectedRows.map((row) => row.id) : stageRows.map((row) => row.id)
+  const actionRows = selectedRows.length > 0 ? selectedRows : stageRows
+  const actionable = activeStage !== 'posted'
+  const rowsClickable = activeStage === 'confirming' || activeStage === 'loading'
+  const isLoadingTab = activeStage === 'loading'
+  const isConfirmingTab = activeStage === 'confirming'
+
+  const openDetails = (order: MarketplaceOrder) => {
+    if (!rowsClickable) return
+    if (justDraggedRef.current) {
+      justDraggedRef.current = false
+      return
+    }
+    setDetailOrderId(order.id)
+  }
+
+  const persistLoadingOrder = (nextVisibleIds: string[]) => {
+    const visibleSet = new Set(nextVisibleIds)
+    const remainingIds = allLoadingOrdersSorted
+      .map((order) => order.id)
+      .filter((id) => !visibleSet.has(id))
+    const fullOrderIds = [...nextVisibleIds, ...remainingIds]
+
+    setLoadingOrderOverride(fullOrderIds)
+    reorderLoading.mutate(fullOrderIds, {
+      onSuccess: () => {
+        showToast('تم حفظ ترتيب التحميل')
+      },
+      onError: (e) => {
+        setLoadingOrderOverride(null)
+        showToast(`تعذّر حفظ ترتيب التحميل: ${(e as Error).message}`)
+      },
+    })
+  }
+
+  const reorderByMove = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return
+    const ids = stageRows.map((row) => row.id)
+    const fromIndex = ids.indexOf(sourceId)
+    const toIndex = ids.indexOf(targetId)
+    if (fromIndex < 0 || toIndex < 0) return
+    const next = ids.slice()
+    const [moved] = next.splice(fromIndex, 1)
+    next.splice(toIndex, 0, moved)
+    persistLoadingOrder(next)
+  }
+
+  const moveLoadingRowByOffset = (orderId: string, delta: -1 | 1) => {
+    const ids = stageRows.map((row) => row.id)
+    const fromIndex = ids.indexOf(orderId)
+    const toIndex = fromIndex + delta
+    if (fromIndex < 0 || toIndex < 0 || toIndex >= ids.length) return
+    const next = ids.slice()
+    const [moved] = next.splice(fromIndex, 1)
+    next.splice(toIndex, 0, moved)
+    persistLoadingOrder(next)
+  }
 
   const buildLoadingSheetOrders = (rows: MarketplaceOrder[]): LoadingSheetOrder[] =>
-    rows.map((order) => ({
+    rows.map((order, index) => ({
+      sequenceNo: loadingSequenceById.get(order.id) ?? index + 1,
       sourceApp: order.source_app,
       externalOrderId: order.external_order_id,
+      orderDate: formatDate(order.order_date),
       customerName: customerName(order.customer_id),
+      customerPhone: customerPhone(order.customer_id),
+      customerAddress: customerAddress(order.customer_id),
+      repName: repName(order.rep_id),
       invoiceType: order.invoice_type,
       discountAmount: Number(order.discount_amount) || 0,
       total: Number(order.total_amount) || 0,
+      notes: [order.call_note, order.notes].filter(Boolean).join(' — '),
       lines: order.lines.map((line) => ({
-        productName: productById.get(line.product_id)?.name_ar || 'صنف',
+        productName: productNameById.get(line.product_id) || 'صنف',
         qty: Number(line.ordered_qty) || 0,
         unitLabel: line.unit_label
           || (line.sold_unit_type === 'package'
@@ -168,17 +401,247 @@ export default function OrderLifecycleBoardTab({
       })),
     }))
 
+  const buildPrepSheetLines = (rows: MarketplaceOrder[]): PickWaveSheetLine[] =>
+    rows.flatMap((order) =>
+      order.lines.map((line) => ({
+        productName: productNameById.get(line.product_id) || 'صنف',
+        qty: Number(line.ordered_qty) || 0,
+        unitLabel: line.unit_label
+          || (line.sold_unit_type === 'package'
+            ? productById.get(line.product_id)?.package_unit || ''
+            : productById.get(line.product_id)?.unit || ''),
+        externalOrderId: order.external_order_id,
+        customerName: customerName(order.customer_id),
+      }))
+    )
+
+  const handlePrintError = (e: unknown) => showToast((e as Error).message)
+
+  const runPrintLoading = async (overrideRows?: MarketplaceOrder[]) => {
+    const baseRows = overrideRows ?? actionRows
+    const rows = baseRows.slice().sort((a, b) => {
+      const seqA = loadingSequenceById.get(a.id) ?? Number.MAX_SAFE_INTEGER
+      const seqB = loadingSequenceById.get(b.id) ?? Number.MAX_SAFE_INTEGER
+      if (seqA !== seqB) return seqA - seqB
+      return sortByLoadingSequence(a, b)
+    })
+    if (rows.length === 0) {
+      showToast('لا توجد طلبات لطباعة إذن التحميل')
+      return
+    }
+    const distinctReps = new Set(rows.map((row) => row.rep_id))
+    const sheetRep = distinctReps.size === 1 ? repName(rows[0].rep_id) : 'أكثر من مندوب'
+    try {
+      const printed = await printLoadingSheet({
+        companyName,
+        date: new Date().toLocaleDateString('ar-EG'),
+        repName: sheetRep,
+        orders: buildLoadingSheetOrders(rows),
+        dir: sheetDir(),
+      })
+      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+    } catch (e) {
+      handlePrintError(e)
+    }
+  }
+
+  const runPrintPrepSheet = async (overrideRows?: MarketplaceOrder[], prepRef?: string) => {
+    const rows = (overrideRows ?? actionRows).filter((row) => row.stage !== 'cancelled')
+    if (rows.length === 0) {
+      showToast('لا توجد طلبات لطباعة إذن تحضير')
+      return
+    }
+    const distinctReps = new Set(rows.map((row) => row.rep_id))
+    const sheetRep = distinctReps.size === 1 ? repName(rows[0].rep_id) : 'أكثر من مندوب'
+    try {
+      const fallbackPrepId = rows.find((row) => row.pick_wave_id)?.pick_wave_id
+      const fallbackPrepRef = fallbackPrepId
+        ? prepSheets.find((sheet) => sheet.id === fallbackPrepId)?.wave_no || ''
+        : ''
+      const printed = await printPickWaveSheet({
+        companyName,
+        waveNo: prepRef || fallbackPrepRef || '-',
+        date: new Date().toLocaleDateString('ar-EG'),
+        repName: sheetRep,
+        lines: buildPrepSheetLines(rows),
+        dir: sheetDir(),
+      })
+      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+    } catch (e) {
+      handlePrintError(e)
+    }
+  }
+
+  const runPrintReturnSettlement = async (overrideRows?: MarketplaceOrder[]) => {
+    const rows = overrideRows ?? actionRows
+    if (rows.length === 0) {
+      showToast('لا توجد طلبات لطباعة تسوية المرتجعات')
+      return
+    }
+    const distinctReps = new Set(rows.map((row) => row.rep_id))
+    const sheetRep = distinctReps.size === 1 ? repName(rows[0].rep_id) : 'أكثر من مندوب'
+    try {
+      const printed = await printReturnSettlement({
+        companyName,
+        date: new Date().toLocaleDateString('ar-EG'),
+        repName: sheetRep,
+        orders: rows,
+        productNameById,
+        dir: sheetDir(),
+      })
+      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+    } catch (e) {
+      handlePrintError(e)
+    }
+  }
+
+  const runPrintSafeHandover = async (overrideRows?: MarketplaceOrder[], handoverNo?: string) => {
+    const rows = overrideRows ?? actionRows
+    if (rows.length === 0) {
+      showToast('لا توجد طلبات لطباعة إذن تسليم النقدية')
+      return
+    }
+    const distinctReps = new Set(rows.map((row) => row.rep_id))
+    const sheetRep = distinctReps.size === 1 ? repName(rows[0].rep_id) : 'أكثر من مندوب'
+    try {
+      const printed = await printSafeHandover({
+        companyName,
+        handoverNo: handoverNo || '-',
+        date: new Date().toLocaleDateString('ar-EG'),
+        repName: sheetRep,
+        totalCash: rows.reduce((sum, row) => sum + (Number(row.driver_cash_amount) || 0), 0),
+        orders: rows.map((row) => ({
+          externalOrderId: row.external_order_id,
+          sourceApp: row.source_app,
+          driverCash: Number(row.driver_cash_amount) || 0,
+          appSettled: Number(row.app_settled_amount) || 0,
+        })),
+        dir: sheetDir(),
+      })
+      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+    } catch (e) {
+      handlePrintError(e)
+    }
+  }
+
+  const runConfirm = () => {
+    const rows = actionRows
+    if (rows.length === 0) {
+      showToast('لا توجد طلبات لتأكيدها')
+      return
+    }
+    confirmOrders.mutate(
+      { orderIds: rows.map((row) => row.id), employeeId },
+      {
+        onSuccess: (count) => {
+          showToast(`تم تأكيد ${count} طلب وبدء التجهيز`)
+          clearSelection()
+          changeStage('preparing')
+        },
+        onError: (e) => showToast((e as Error).message),
+      }
+    )
+  }
+
+  const runCancel = async (rows: MarketplaceOrder[]) => {
+    if (rows.length === 0) {
+      showToast('حدد الطلبات المراد إلغاءها أولاً')
+      return
+    }
+    const reason = rows.length === 1
+      ? (window.prompt(`سبب إلغاء الطلب ${rows[0].external_order_id} (اختياري):`) ?? null)
+      : (window.prompt(`سبب إلغاء ${rows.length} طلب (اختياري):`) ?? null)
+    if (reason === null) return
+    setBusy(true)
+    let done = 0
+    const failures: string[] = []
+    for (const row of rows) {
+      try {
+        await cancelOrder.mutateAsync({ orderId: row.id, reason, employeeId })
+        done += 1
+      } catch (e) {
+        failures.push(`${row.external_order_id}: ${(e as Error).message}`)
+      }
+    }
+    setBusy(false)
+    if (failures.length > 0) showToast(`أُلغي ${done} طلب — فشل ${failures.length} (${failures[0]})`)
+    else showToast(`تم إلغاء ${done} طلب`)
+  }
+
+  const runDelete = async (rows: MarketplaceOrder[]) => {
+    if (rows.length === 0) {
+      showToast('حدد الطلبات المراد حذفها أولاً')
+      return
+    }
+    const label = rows.length === 1
+      ? `الطلب ${rows[0].external_order_id}`
+      : `${rows.length} طلبات`
+    if (!confirm(`حذف ${label} نهائياً؟ سيُحذف معه سجل الأصناف وحركات المخزون المرتبطة بالطلب (إن وجدت).`)) return
+    setBusy(true)
+    let done = 0
+    const failures: string[] = []
+    for (const row of rows) {
+      try {
+        await deleteOrder.mutateAsync(row.id)
+        done += 1
+      } catch (e) {
+        failures.push(`${row.external_order_id}: ${(e as Error).message}`)
+      }
+    }
+    setBusy(false)
+    if (failures.length > 0) showToast(`تم حذف ${done} طلب — فشل ${failures.length} (${failures[0]})`)
+    else showToast(`تم حذف ${done} طلب نهائياً`)
+  }
+
+  const runCreatePrepSheet = async () => {
+    // Prevent already-prepared orders from being added twice to a new preparation sheet.
+    const rows = actionRows.filter((row) => !row.pick_wave_id)
+    if (rows.length === 0) {
+      showToast('لا توجد طلبات غير مضافة لإذن تحضير سابق')
+      return
+    }
+    // A preparation sheet belongs to a single platform; split mixed selections per app.
+    const groups = new Map<string, MarketplaceOrder[]>()
+    for (const row of rows) {
+      const app = row.source_app === 'maxab' ? 'maxab' : 'cartona'
+      groups.set(app, [...(groups.get(app) || []), row])
+    }
+    setBusy(true)
+    let created = 0
+    const failures: string[] = []
+    for (const [sourceApp, groupRows] of groups) {
+      try {
+        await createPrepSheet.mutateAsync({
+          sourceApp,
+          waveDate: new Date().toISOString().slice(0, 10),
+          routeName: '',
+          repId: repFilter !== 'all' ? repFilter : null,
+          orderIds: groupRows.map((row) => row.id),
+          employeeId,
+        })
+        created += groupRows.length
+      } catch (e) {
+        failures.push(`${sourceApp}: ${(e as Error).message}`)
+      }
+    }
+    setBusy(false)
+    if (failures.length > 0) showToast(`تم إنشاء أذون تحضير لـ ${created} طلب — فشل ${failures.length} (${failures[0]})`)
+    else showToast(`تم إنشاء ${groups.size} إذن تحضير لـ ${created} طلب`)
+  }
+
   const runAssign = () => {
-    if (selectedRows.length === 0) {
+    const rows = selectedRows
+    if (rows.length === 0) {
       showToast('حدد الطلبات المراد تحميلها أولاً')
       return
     }
-    if (!assignRepId && selectedRows.some((row) => !row.rep_id)) {
-      showToast('اختر المندوب المسؤول — بعض الطلبات المحددة بدون مندوب')
-      return
-    }
     assignToLoading.mutate(
-      { orderIds: selectedRows.map((row) => row.id), repId: assignRepId || null },
+      {
+        orderIds: rows.map((row) => row.id),
+        repId: repFilter !== 'all' ? repFilter : null,
+        waveId: selectedPrepId || null,
+        employeeId,
+      },
       {
         onSuccess: (count) => {
           showToast(`تم تحميل ${count} طلب على السيارة`)
@@ -191,42 +654,23 @@ export default function OrderLifecycleBoardTab({
   }
 
   const runStartDelivery = () => {
-    if (actionIds.length === 0) {
+    const rows = actionRows
+    if (rows.length === 0) {
       showToast('لا توجد طلبات لبدء تسليمها')
       return
     }
-    // Bulk fallback (nothing explicitly selected) needs confirmation, like posting.
-    if (selectedRows.length === 0 && !confirm(`بدء تسليم ${actionIds.length} طلب وخصم كمياتها من المخزون؟`)) return
-    startDelivery.mutate(actionIds, {
-      onSuccess: (count) => {
-        showToast(`بدأ تسليم ${count} طلب — تم خصم الكميات من المخزون`)
-        clearSelection()
-        changeStage('delivery')
-      },
-      onError: (e) => showToast((e as Error).message),
-    })
-  }
-
-  const runPrintLoading = async (overrideRows?: MarketplaceOrder[]) => {
-    const rows = overrideRows ?? (selectedRows.length > 0 ? selectedRows : stageRows)
-    if (rows.length === 0) {
-      showToast('لا توجد طلبات لطباعة إذن التحميل')
-      return
-    }
-    const distinctReps = new Set(rows.map((row) => row.rep_id))
-    const sheetRep = distinctReps.size === 1 ? repName(rows[0].rep_id) : 'أكثر من مندوب'
-    try {
-      const printed = await printLoadingSheet({
-        companyName: settings?.title || 'المؤسسة المصرية لتوزيع المواد الغذائية',
-        date: new Date().toLocaleDateString('ar-EG'),
-        repName: sheetRep,
-        orders: buildLoadingSheetOrders(rows),
-        dir: document.documentElement.dir === 'ltr' ? 'ltr' : 'rtl',
-      })
-      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
-    } catch (e) {
-      showToast((e as Error).message)
-    }
+    if (selectedRows.length === 0 && !confirm(`بدء تسليم ${rows.length} طلب وخصم كمياتها من المخزون؟`)) return
+    startDelivery.mutate(
+      { orderIds: rows.map((row) => row.id), employeeId },
+      {
+        onSuccess: (count) => {
+          showToast(`بدأ تسليم ${count} طلب — تم خصم الكميات من المخزون`)
+          clearSelection()
+          changeStage('delivery')
+        },
+        onError: (e) => showToast((e as Error).message),
+      }
+    )
   }
 
   const handoverOrders = async (rows: MarketplaceOrder[]) => {
@@ -240,9 +684,7 @@ export default function OrderLifecycleBoardTab({
     const failures: { id: string; message: string }[] = []
     for (const row of rows) {
       try {
-        // Handover amount is DB-authoritative (migration 0063, orig. 0060): the RPC
-        // records v_order.driver_cash_amount, amounts are not sent from here.
-        await recordOutcome.mutateAsync({ orderId: row.id, lines: [] })
+        await recordOutcome.mutateAsync({ orderId: row.id, lines: [], employeeId })
         done += 1
         succeededIds.push(row.id)
       } catch (e) {
@@ -250,9 +692,6 @@ export default function OrderLifecycleBoardTab({
       }
     }
     setBusy(false)
-    // Only succeeded rows leave the selection; failed ones stay checked. The
-    // stage only advances when every handover succeeded (changeStage clears
-    // the selection, which would hide the still-checked failures).
     if (succeededIds.length > 0) {
       setSelected((prev) => prev.filter((id) => !succeededIds.includes(id)))
       if (failures.length === 0) changeStage('in_custody')
@@ -267,14 +706,58 @@ export default function OrderLifecycleBoardTab({
 
   const runHandover = () => handoverOrders(selectedRows)
 
+  const runManagerCashHandover = async () => {
+    const readyRows = selectedRows.filter((row) => row.stage === 'in_custody' && !row.cash_handover_id)
+    const repId = handoverRepId
+      || (readyRows.length > 0 && readyRows.every((row) => row.rep_id === readyRows[0].rep_id)
+        ? readyRows[0].rep_id
+        : '')
+    if (!repId) {
+      showToast('اختر المندوب المسلم للنقدية أولاً')
+      return
+    }
+    const candidateRows = (readyRows.length > 0 ? readyRows : stageRows)
+      .filter((row) => row.rep_id === repId && row.stage === 'in_custody' && !row.cash_handover_id)
+    if (candidateRows.length === 0) {
+      showToast('لا توجد طلبات في العهدة بانتظار تسليم النقدية لهذا المندوب')
+      return
+    }
+    setBusy(true)
+    try {
+      const handoverId = await createHandover.mutateAsync({
+        repId,
+        orderIds: candidateRows.map((row) => row.id),
+        handoverDate: new Date().toISOString().slice(0, 10),
+        employeeId,
+      })
+      const { data: saved } = await supabase
+        .from('marketplace_cash_handovers')
+        .select('handover_no, order_ids')
+        .eq('id', handoverId)
+        .maybeSingle()
+      const receiptRows = (saved?.order_ids || candidateRows.map((row) => row.id))
+        .map((id) => ordersById.get(id))
+        .filter((row): row is MarketplaceOrder => Boolean(row))
+      showToast('تم تسجيل تسليم النقدية للخزنة')
+      if (receiptRows.length > 0) {
+        await runPrintSafeHandover(receiptRows, saved?.handover_no || undefined)
+      }
+      clearSelection()
+    } catch (e) {
+      showToast((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const runPost = () => {
-    const ids = actionIds
+    const ids = actionRows.map((row) => row.id)
     if (ids.length === 0) {
       showToast('لا توجد طلبات للترحيل')
       return
     }
     if (!confirm(`ترحيل ${ids.length} طلب إلى الفواتير؟ لا يمكن التراجع عن هذه الخطوة.`)) return
-    postCustody.mutate(ids, {
+    postCustody.mutate({ orderIds: ids, employeeId }, {
       onSuccess: (count) => {
         showToast(`تم ترحيل ${count} طلب وإنشاء فواتيره`)
         clearSelection()
@@ -284,54 +767,362 @@ export default function OrderLifecycleBoardTab({
     })
   }
 
+  const saveInlinePhone = (order: MarketplaceOrder) => {
+    if (!order.customer_id) return
+    quickUpdatePhone.mutate(
+      { customerId: order.customer_id, phone: editingPhoneDraft },
+      {
+        onSuccess: () => {
+          showToast('تم تحديث رقم هاتف العميل')
+          setEditingPhoneOrderId(null)
+        },
+        onError: (e) => showToast((e as Error).message),
+      }
+    )
+  }
+
   const stageDate = (order: MarketplaceOrder): string => {
-    if (order.stage === 'preparing') return formatDate(order.order_date)
+    if (order.stage === 'confirming') return formatDate(order.order_date)
+    if (order.stage === 'preparing') return formatDate(order.confirmed_at || order.order_date)
     if (order.stage === 'loading') return formatDate(order.assigned_at)
     if (order.stage === 'delivery') return formatDate(order.shipped_at)
     if (order.stage === 'outcome') return formatDate(order.outcome_at)
-    if (order.stage === 'in_custody') return formatDate(order.custody_at)
+    if (order.stage === 'in_custody') return formatDate(order.custody_at || order.outcome_at)
+    if (order.stage === 'cancelled') return formatDate(order.cancelled_at)
     return formatDate(order.posted_at)
   }
 
-  const actionButton = (order: MarketplaceOrder) => {
-    if (order.stage === 'delivery') {
+  const renderPhoneControl = (order: MarketplaceOrder) => {
+    const phone = customerPhone(order.customer_id)
+    const isEditing = editingPhoneOrderId === order.id
+    if (isEditing) {
       return (
+        <div
+          className="mt-1 flex flex-wrap items-center gap-1"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <input
+            type="tel"
+            value={editingPhoneDraft}
+            onChange={(e) => setEditingPhoneDraft(e.target.value)}
+            onClick={(e) => e.stopPropagation()}
+            placeholder="01xxxxxxxxx"
+            dir="ltr"
+            className="h-7 w-28 rounded-lg border border-sky-300 bg-white px-1.5 font-mono text-[11px] font-bold text-slate-800"
+            aria-label={`تعديل هاتف العميل للطلب ${order.external_order_id}`}
+          />
+          <button
+            type="button"
+            disabled={quickUpdatePhone.isPending}
+            onClick={(e) => {
+              e.stopPropagation()
+              saveInlinePhone(order)
+            }}
+            className="rounded-lg bg-[#1a4971] px-2 py-1 text-[10px] font-bold text-white disabled:opacity-50"
+          >
+            حفظ
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              setEditingPhoneOrderId(null)
+            }}
+            className="rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-[10px] font-bold text-slate-600"
+          >
+            إلغاء
+          </button>
+        </div>
+      )
+    }
+
+    return (
+      <div className="mt-0.5 flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+        {phone ? (
+          <a
+            href={`tel:${phone}`}
+            onClick={(e) => e.stopPropagation()}
+            dir="ltr"
+            className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#1a4971] hover:bg-sky-100"
+          >
+            <PhoneIcon />
+            <span>{phone}</span>
+          </a>
+        ) : (
+          <span className="text-[10px] font-semibold text-slate-400">بدون هاتف</span>
+        )}
+        {order.customer_id && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              setEditingPhoneOrderId(order.id)
+              setEditingPhoneDraft(phone)
+            }}
+            className="text-[10px] font-bold text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-[#1a4971]"
+          >
+            تعديل
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  const actionButton = (order: MarketplaceOrder) => {
+    const buttons: React.ReactNode[] = []
+    if (order.stage === 'confirming') {
+      buttons.push(
         <button
+          key="confirm"
           type="button"
           className="app-btn app-btn-sm app-btn-primary"
-          onClick={() => setOutcomeOrder(order)}
+          disabled={confirmOrders.isPending}
+          onClick={(e) => {
+            e.stopPropagation()
+            confirmOrders.mutate(
+              { orderIds: [order.id], employeeId },
+              { onSuccess: () => showToast(`تم تأكيد الطلب ${order.external_order_id}`), onError: (err) => showToast((err as Error).message) }
+            )
+          }}
+        >
+          تأكيد
+        </button>,
+        <button
+          key="no-answer"
+          type="button"
+          className="app-btn app-btn-sm app-btn-ghost text-amber-700 hover:bg-amber-50"
+          disabled={recordCall.isPending}
+          onClick={(e) => {
+            e.stopPropagation()
+            recordCall.mutate(
+              { orderId: order.id, callStatus: 'no_answer', employeeId },
+              { onSuccess: () => showToast(`تم تسجيل لا رد للطلب ${order.external_order_id}`), onError: (err) => showToast((err as Error).message) }
+            )
+          }}
+        >
+          لا رد
+        </button>
+      )
+    }
+    if (order.stage === 'confirming' || order.stage === 'preparing' || order.stage === 'loading') {
+      buttons.push(
+        <button
+          key="cancel"
+          type="button"
+          className="app-btn app-btn-sm app-btn-ghost text-rose-600 hover:bg-rose-50"
+          disabled={busy}
+          onClick={(e) => {
+            e.stopPropagation()
+            void runCancel([order])
+          }}
+        >
+          إلغاء
+        </button>
+      )
+    }
+    if (order.stage === 'delivery') {
+      buttons.push(
+        <button
+          key="outcome"
+          type="button"
+          className="app-btn app-btn-sm app-btn-primary"
+          onClick={(e) => {
+            e.stopPropagation()
+            setOutcomeOrder(order)
+          }}
         >
           تسجيل النتيجة
         </button>
       )
     }
     if (order.stage === 'outcome') {
-      return (
+      buttons.push(
         <button
+          key="custody"
           type="button"
           className="app-btn app-btn-sm app-btn-secondary"
           disabled={busy}
-          onClick={() => { void handoverOrders([order]) }}
+          onClick={(e) => {
+            e.stopPropagation()
+            void handoverOrders([order])
+          }}
         >
           تسليم للعهدة
+        </button>,
+        <button
+          key="return-print"
+          type="button"
+          className="app-btn app-btn-sm app-btn-ghost"
+          onClick={(e) => {
+            e.stopPropagation()
+            void runPrintReturnSettlement([order])
+          }}
+        >
+          تسوية المرتجعات
         </button>
       )
     }
-    return <span className="text-[11px] font-semibold text-slate-400">—</span>
+    if (order.stage === 'in_custody') {
+      buttons.push(
+        <button
+          key="safe-print"
+          type="button"
+          className="app-btn app-btn-sm app-btn-ghost"
+          onClick={(e) => {
+            e.stopPropagation()
+            void runPrintSafeHandover([order])
+          }}
+        >
+          إذن الخزنة
+        </button>
+      )
+    }
+    if (order.stage !== 'posted') {
+      buttons.push(
+        <button
+          key="delete"
+          type="button"
+          className="app-btn app-btn-sm app-btn-ghost text-rose-600 hover:bg-rose-50"
+          disabled={busy || deleteOrder.isPending}
+          onClick={(e) => {
+            e.stopPropagation()
+            void runDelete([order])
+          }}
+          title="حذف الطلب نهائياً"
+        >
+          حذف
+        </button>
+      )
+    }
+    return buttons.length > 0
+      ? <div className="flex flex-wrap items-center justify-center gap-1">{buttons}</div>
+      : <span className="text-[11px] font-semibold text-slate-400">—</span>
   }
+
+  const dragRowProps = (order: MarketplaceOrder) => {
+    if (!isLoadingTab) return {}
+    return {
+      onDragOver: (e: React.DragEvent) => {
+        if (!draggedOrderId || draggedOrderId === order.id) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'move'
+        if (dragOverOrderId !== order.id) setDragOverOrderId(order.id)
+      },
+      onDragLeave: () => {
+        if (dragOverOrderId === order.id) setDragOverOrderId(null)
+      },
+      onDrop: (e: React.DragEvent) => {
+        e.preventDefault()
+        e.stopPropagation()
+        const sourceId = draggedOrderId || e.dataTransfer.getData('text/plain')
+        setDraggedOrderId(null)
+        setDragOverOrderId(null)
+        if (sourceId && sourceId !== order.id) {
+          reorderByMove(sourceId, order.id)
+        }
+      },
+    }
+  }
+
+  const renderDragHandle = (order: MarketplaceOrder, index: number) => (
+    <div
+      className="inline-flex items-center gap-1"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <span
+        draggable
+        onDragStart={(e) => {
+          justDraggedRef.current = true
+          setDraggedOrderId(order.id)
+          e.dataTransfer.effectAllowed = 'move'
+          e.dataTransfer.setData('text/plain', order.id)
+        }}
+        onDragEnd={() => {
+          setDraggedOrderId(null)
+          setDragOverOrderId(null)
+          window.setTimeout(() => {
+            justDraggedRef.current = false
+          }, 80)
+        }}
+        onClick={(e) => e.stopPropagation()}
+        className="inline-flex h-7 w-6 cursor-grab items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 active:cursor-grabbing"
+        title="اسحب لإعادة الترتيب"
+        aria-label={`سحب لإعادة ترتيب الطلب ${order.external_order_id}`}
+      >
+        <GripIcon />
+      </span>
+      <span className="inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-slate-900 px-1.5 font-mono text-[11px] font-extrabold text-white tabular-nums" dir="ltr">
+        {index + 1}
+      </span>
+      <div className="flex flex-col gap-0.5">
+        <button
+          type="button"
+          disabled={index === 0 || reorderLoading.isPending}
+          onClick={(e) => {
+            e.stopPropagation()
+            moveLoadingRowByOffset(order.id, -1)
+          }}
+          className="flex h-3.5 w-4 items-center justify-center rounded bg-slate-100 text-[9px] font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-30"
+          title="تحريك لأعلى"
+          aria-label={`تحريك الطلب ${order.external_order_id} لأعلى`}
+        >
+          ▲
+        </button>
+        <button
+          type="button"
+          disabled={index === stageRows.length - 1 || reorderLoading.isPending}
+          onClick={(e) => {
+            e.stopPropagation()
+            moveLoadingRowByOffset(order.id, 1)
+          }}
+          className="flex h-3.5 w-4 items-center justify-center rounded bg-slate-100 text-[9px] font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-30"
+          title="تحريك لأسفل"
+          aria-label={`تحريك الطلب ${order.external_order_id} لأسفل`}
+        >
+          ▼
+        </button>
+      </div>
+    </div>
+  )
+
+  const renderDriverSelector = (order: MarketplaceOrder) => (
+    <select
+      value={order.rep_id || ''}
+      onChange={(e) => {
+        const nextRep = e.target.value || null
+        assignOrderDriver.mutate(
+          { orderId: order.id, repId: nextRep },
+          {
+            onSuccess: () => showToast('تم تحديث المندوب / السائق'),
+            onError: (err) => showToast((err as Error).message),
+          }
+        )
+      }}
+      onClick={(e) => e.stopPropagation()}
+      className="h-7 max-w-[130px] rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-bold text-slate-700"
+      aria-label={`المندوب / السائق للطلب ${order.external_order_id}`}
+    >
+      <option value="">بدون مندوب</option>
+      {reps.map((rep) => (
+        <option key={rep.id} value={rep.id}>{rep.name}</option>
+      ))}
+    </select>
+  )
+
+  const detailOrder = detailOrderId ? ordersById.get(detailOrderId) || null : null
 
   return (
     <div className={embedded ? 'space-y-5' : 'app-page space-y-5'}>
       {!embedded && (
         <PageHeader
           title="دورة طلبات المنصات"
-          subtitle="مسار صارم من التجهيز حتى الترحيل المحاسبي: تجهيز ← تحميل السيارة ← تسليم ← نتيجة ← عهدة ← ترحيل."
+          subtitle="تسلسل العمل من التأكيد حتى الترحيل المحاسبي: تأكيد ← تجهيز ← تحميل ← تسليم ← نتيجة ← عهدة ← ترحيل."
           count={`${orders.length} طلب`}
         />
       )}
 
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-        {ORDER_STAGES.map((stage, index) => {
+        {ALL_STAGES.map((stage, index) => {
           const active = activeStage === stage
           return (
             <button
@@ -342,7 +1133,7 @@ export default function OrderLifecycleBoardTab({
                 active ? 'bg-[#1a4971] text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <span className="num text-[10px] opacity-70">{index + 1}</span>
+              {stage !== CANCELLED_STAGE && <span className="num text-[10px] opacity-70">{index + 1}</span>}
               <span>{ORDER_STAGE_LABELS[stage]}</span>
               <span
                 className={`inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-num font-extrabold tabular-nums ${
@@ -356,24 +1147,153 @@ export default function OrderLifecycleBoardTab({
         })}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-semibold text-slate-500">{ORDER_STAGE_HINTS[activeStage]}</p>
+      <div className="app-card p-3 sm:p-4 space-y-3">
+        <p className="text-xs font-semibold text-slate-500">
+          {ORDER_STAGE_HINTS[activeStage]}
+          {isLoadingTab && ' اسحب أي فاتورة من المقبض (⋮⋮) أو استخدم الأسهم لإعادة الترتيب — يُطبع كل إذن تحميل في صفحة منفصلة بنفس الترتيب.'}
+        </p>
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={actorEmployeeId}
+            onChange={(e) => setActorEmployeeId(e.target.value)}
+            className="app-input w-auto min-w-[180px] max-w-full !py-1.5 min-h-[36px] text-xs"
+            aria-label="الموظف المسؤول عن الحركة"
+          >
+            <option value="">الموظف المسؤول: المستخدم الحالي</option>
+            {employees.filter((emp) => emp.is_active).map((emp) => (
+              <option key={emp.id} value={emp.id}>{emp.full_name}</option>
+            ))}
+          </select>
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="بحث برقم الطلب أو العميل..."
-            className="app-input h-9 w-56 text-xs"
+            placeholder="بحث برقم الطلب أو العميل أو العنوان..."
+            className="app-input w-full sm:w-60 !py-1.5 min-h-[36px] text-xs"
             aria-label="بحث في الطلبات"
           />
+          {activeStage === 'confirming' && (
+            <>
+              <button
+                type="button"
+                className="app-btn app-btn-primary app-btn-sm"
+                onClick={runConfirm}
+                disabled={confirmOrders.isPending || stageRows.length === 0}
+              >
+                {confirmOrders.isPending ? 'جاري التأكيد...' : `تأكيد (${actionRows.length})`}
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-ghost app-btn-sm text-rose-600"
+                onClick={() => runCancel(selectedRows)}
+                disabled={busy || selectedRows.length === 0}
+              >
+                إلغاء المحدد ({selectedRows.length})
+              </button>
+            </>
+          )}
           {activeStage === 'preparing' && (
             <>
               <select
-                value={assignRepId}
-                onChange={(e) => setAssignRepId(e.target.value)}
-                className="app-input h-9 text-xs"
-                aria-label="المندوب المسؤول"
+                value={selectedPrepId}
+                onChange={(e) => setSelectedPrepId(e.target.value)}
+                className="app-input w-auto min-w-[150px] !py-1.5 min-h-[36px] text-xs"
+                aria-label="إذن تحضير"
+              >
+                <option value="">بدون إذن تحضير</option>
+                {recentPrepSheets.slice(0, 60).map((sheet) => (
+                  <option key={sheet.id} value={sheet.id}>{formatPrepRef(sheet.wave_no)}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary app-btn-sm"
+                onClick={() => void runPrintPrepSheet()}
+                disabled={stageRows.length === 0}
+              >
+                إذن تحضير
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary app-btn-sm"
+                onClick={() => void runCreatePrepSheet()}
+                disabled={busy || createPrepSheet.isPending || stageRows.length === 0}
+              >
+                إنشاء إذن تحضير
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-primary app-btn-sm"
+                onClick={runAssign}
+                disabled={assignToLoading.isPending || selectedRows.length === 0}
+              >
+                {assignToLoading.isPending ? 'جاري التحميل...' : `تحميل المحدد (${selectedRows.length})`}
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-ghost app-btn-sm text-rose-600"
+                onClick={() => void runCancel(selectedRows)}
+                disabled={busy || selectedRows.length === 0}
+              >
+                إلغاء المحدد ({selectedRows.length})
+              </button>
+            </>
+          )}
+          {activeStage === 'loading' && (
+            <>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary app-btn-sm"
+                onClick={() => void runPrintLoading()}
+                disabled={stageRows.length === 0}
+              >
+                إذن التحميل ({actionRows.length})
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-primary app-btn-sm"
+                onClick={runStartDelivery}
+                disabled={startDelivery.isPending || stageRows.length === 0}
+              >
+                {startDelivery.isPending ? 'جاري البدء...' : `بدء التسليم (${actionRows.length})`}
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-ghost app-btn-sm text-rose-600"
+                onClick={() => void runCancel(selectedRows)}
+                disabled={busy || selectedRows.length === 0}
+              >
+                إلغاء المحدد ({selectedRows.length})
+              </button>
+            </>
+          )}
+          {activeStage === 'outcome' && (
+            <>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary app-btn-sm"
+                onClick={() => void runPrintReturnSettlement()}
+                disabled={stageRows.length === 0}
+              >
+                تسوية المرتجعات
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-primary app-btn-sm"
+                onClick={() => void runHandover()}
+                disabled={busy || selectedRows.length === 0}
+              >
+                {busy ? 'جاري التسليم...' : `تسليم المحدد للعهدة (${selectedRows.length})`}
+              </button>
+            </>
+          )}
+          {activeStage === 'in_custody' && (
+            <>
+              <select
+                value={handoverRepId}
+                onChange={(e) => setHandoverRepId(e.target.value)}
+                className="app-input w-auto min-w-[130px] !py-1.5 min-h-[36px] text-xs"
+                aria-label="المندوب المسلم للنقدية"
               >
                 <option value="">اختر المندوب</option>
                 {reps.map((rep) => (
@@ -382,47 +1302,30 @@ export default function OrderLifecycleBoardTab({
               </select>
               <button
                 type="button"
-                className="app-btn app-btn-primary"
-                onClick={runAssign}
-                disabled={assignToLoading.isPending || selectedRows.length === 0}
+                className="app-btn app-btn-secondary app-btn-sm"
+                onClick={() => { void runManagerCashHandover() }}
+                disabled={busy || createHandover.isPending || stageRows.length === 0}
               >
-                {assignToLoading.isPending ? 'جاري التحميل...' : `تحميل المحدد (${selectedRows.length})`}
-              </button>
-            </>
-          )}
-          {activeStage === 'loading' && (
-            <>
-              <button type="button" className="app-btn app-btn-secondary" onClick={() => void runPrintLoading()}>
-                طباعة إذن التحميل
+                {busy || createHandover.isPending ? 'جاري التسليم...' : 'تسليم النقدية للخزنة'}
               </button>
               <button
                 type="button"
-                className="app-btn app-btn-primary"
-                onClick={runStartDelivery}
-                disabled={startDelivery.isPending || stageRows.length === 0}
+                className="app-btn app-btn-primary app-btn-sm"
+                onClick={runPost}
+                disabled={postCustody.isPending || stageRows.length === 0}
               >
-                {startDelivery.isPending ? 'جاري البدء...' : `بدء التسليم (${selectedRows.length || stageRows.length})`}
+                {postCustody.isPending ? 'جاري الترحيل...' : `ترحيل الفواتير (${actionRows.length})`}
               </button>
             </>
           )}
-          {activeStage === 'outcome' && (
+          {activeStage === CANCELLED_STAGE && selectedRows.length > 0 && (
             <button
               type="button"
-              className="app-btn app-btn-primary"
-              onClick={() => void runHandover()}
-              disabled={busy || selectedRows.length === 0}
+              className="app-btn app-btn-ghost app-btn-sm text-rose-600"
+              onClick={() => void runDelete(selectedRows)}
+              disabled={busy}
             >
-              {busy ? 'جاري التسليم...' : `تسليم المحدد للعهدة (${selectedRows.length})`}
-            </button>
-          )}
-          {activeStage === 'in_custody' && (
-            <button
-              type="button"
-              className="app-btn app-btn-primary"
-              onClick={runPost}
-              disabled={postCustody.isPending || stageRows.length === 0}
-            >
-              {postCustody.isPending ? 'جاري الترحيل...' : `ترحيل الفواتير (${selectedRows.length || stageRows.length})`}
+              حذف المحدد ({selectedRows.length})
             </button>
           )}
         </div>
@@ -436,6 +1339,42 @@ export default function OrderLifecycleBoardTab({
               <span className="num font-extrabold">{formatMoney(row.balance)}</span>
             </span>
           ))}
+        </div>
+      )}
+
+      {(recentPrepSheets.length > 0 || recentHandovers.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+          <span className="text-[11px] font-bold text-slate-500">آخر الحركات:</span>
+          {recentPrepSheets.slice(0, 3).map((sheet) => {
+            const sheetRows = orders.filter((order) => order.pick_wave_id === sheet.id)
+            const ref = formatPrepRef(sheet.wave_no)
+            return (
+              <button
+                key={sheet.id}
+                type="button"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-bold text-slate-700 hover:bg-sky-50"
+                onClick={() => { void runPrintPrepSheet(sheetRows, sheet.wave_no) }}
+                disabled={sheetRows.length === 0}
+              >
+                إذن تحضير {ref} · طباعة
+              </button>
+            )
+          })}
+          {recentHandovers.slice(0, 3).map((handover) => {
+            const receiptRows = handover.order_ids
+              .map((id) => ordersById.get(id))
+              .filter((row): row is MarketplaceOrder => Boolean(row))
+            return (
+              <button
+                key={handover.id}
+                type="button"
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100"
+                onClick={() => { void runPrintSafeHandover(receiptRows, handover.handover_no) }}
+              >
+                خزنة {handover.handover_no} · طباعة
+              </button>
+            )
+          })}
         </div>
       )}
 
@@ -460,83 +1399,124 @@ export default function OrderLifecycleBoardTab({
                       />
                     </th>
                   )}
-                  <th className="text-center w-12">#</th>
+                  <th className={`text-center ${isLoadingTab ? 'w-28' : 'w-12'}`}>#</th>
                   <th className="text-center w-24">المنصة</th>
                   <th className="text-center w-40">رقم الطلب</th>
                   <th>العميل</th>
-                  <th className="text-center w-32">المندوب</th>
+                  {isLoadingTab && <th className="min-w-[180px] text-start">العنوان</th>}
+                  <th className="text-center w-36">{isLoadingTab ? 'المندوب / السائق' : 'المندوب'}</th>
                   <th className="text-center w-24">النوع</th>
                   <th className="text-center w-28">القيمة</th>
                   <th className="text-center w-28">المرحلة</th>
-                  <th className="text-center w-36">الإجراء</th>
+                  <th className="text-center w-52">الإجراء</th>
                 </tr>
               </thead>
               <tbody>
-                {stageRows.map((order, index) => (
-                  <tr key={order.id} className="hover:bg-slate-50/80">
-                    {actionable && (
-                      <td className="text-center">
-                        <input
-                          type="checkbox"
-                          checked={isSelected(order.id)}
-                          onChange={() => toggle(order.id)}
-                          aria-label={`تحديد الطلب ${order.external_order_id}`}
-                          className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
-                        />
-                      </td>
-                    )}
-                    <td className="text-center text-xs text-slate-400 font-mono">{index + 1}</td>
-                    <td className="text-center">
-                      <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                        {platformLabel(order.source_app)}
-                      </span>
-                    </td>
-                    <td className="text-center text-xs font-mono font-bold text-[var(--primary)]" dir="ltr">
-                      {order.external_order_id}
-                    </td>
-                    <td className="font-semibold text-slate-800 text-sm">{customerName(order.customer_id)}</td>
-                    <td className="text-center text-xs">
-                      <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
-                        {repName(order.rep_id)}
-                      </span>
-                    </td>
-                    <td className="text-center">
-                      <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                        order.invoice_type === 'cash'
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                          : 'bg-sky-50 text-sky-700 border-sky-200'
-                      }`}>
-                        {order.invoice_type === 'cash' ? 'نقدي' : 'آجل'}
-                      </span>
-                    </td>
-                    <td className="text-center num text-sm font-extrabold text-slate-900 whitespace-nowrap" dir="ltr">
-                      {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
-                    </td>
-                    <td className="text-center">
-                      <div className="flex flex-col items-center gap-1">
-                        <StageBadge stage={order.stage} />
-                        <span className="text-[10px] text-slate-400 font-mono">{stageDate(order)}</span>
-                      </div>
-                    </td>
-                    <td className="text-center">
-                      {order.stage === 'loading' && (
-                        <button
-                          type="button"
-                          className="app-btn app-btn-sm app-btn-ghost text-xs"
-                          onClick={() => { void runPrintLoading([order]) }}
-                        >
-                          طباعة الإذن
-                        </button>
+                {stageRows.map((order, index) => {
+                  const isDragOver = isLoadingTab && dragOverOrderId === order.id && draggedOrderId !== order.id
+                  const isDragging = isLoadingTab && draggedOrderId === order.id
+                  return (
+                    <tr
+                      key={order.id}
+                      onClick={() => openDetails(order)}
+                      className={`transition-colors ${
+                        rowsClickable ? 'cursor-pointer hover:bg-sky-50/60' : 'hover:bg-slate-50/80'
+                      } ${isDragging ? 'opacity-50' : ''} ${isDragOver ? 'border-t-2 border-t-[#1a4971] bg-sky-50' : ''}`}
+                      {...dragRowProps(order)}
+                    >
+                      {actionable && (
+                        <td className="text-center" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={isSelected(order.id)}
+                            onChange={() => toggle(order.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label={`تحديد الطلب ${order.external_order_id}`}
+                            className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
+                          />
+                        </td>
                       )}
-                      {actionButton(order)}
-                    </td>
-                  </tr>
-                ))}
+                      <td className="text-center text-xs text-slate-400 font-mono">
+                        {isLoadingTab ? renderDragHandle(order, index) : index + 1}
+                      </td>
+                      <td className="text-center">
+                        <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                          {platformLabel(order.source_app)}
+                        </span>
+                      </td>
+                      <td className="text-center text-xs font-mono font-bold text-[var(--primary)]" dir="ltr">
+                        {order.external_order_id}
+                      </td>
+                      <td>
+                        <div className="font-semibold text-slate-800 text-sm">{customerName(order.customer_id)}</div>
+                        {isConfirmingTab && renderPhoneControl(order)}
+                      </td>
+                      {isLoadingTab && (
+                        <td className="text-xs font-semibold text-slate-700">
+                          {customerAddress(order.customer_id)}
+                        </td>
+                      )}
+                      <td className="text-center text-xs" onClick={isLoadingTab ? (e) => e.stopPropagation() : undefined}>
+                        {isLoadingTab ? (
+                          renderDriverSelector(order)
+                        ) : (
+                          <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
+                            {repName(order.rep_id)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="text-center">
+                        <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                          order.invoice_type === 'cash'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-sky-50 text-sky-700 border-sky-200'
+                        }`}>
+                          {order.invoice_type === 'cash' ? 'نقدي' : 'آجل'}
+                        </span>
+                      </td>
+                      <td className="text-center num text-sm font-extrabold text-slate-900 whitespace-nowrap" dir="ltr">
+                        {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
+                      </td>
+                      <td className="text-center">
+                        <div className="flex flex-col items-center gap-1">
+                          <StageBadge stage={order.stage} />
+                          <span className="text-[10px] text-slate-400 font-mono">{stageDate(order)}</span>
+                          {activeStage === 'preparing' && order.pick_wave_id && (
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-600" dir="ltr">
+                              {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="text-center" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex flex-col items-center gap-1">
+                          {actionButton(order)}
+                          {order.stage !== 'posted' && order.stage !== 'cancelled' && (
+                            <select
+                              value={order.call_status || 'pending'}
+                              onChange={(e) => recordCall.mutate(
+                                { orderId: order.id, callStatus: e.target.value as 'pending' | 'answered' | 'no_answer' | 'scheduled', employeeId },
+                                { onError: (err) => showToast((err as Error).message) }
+                              )}
+                              onClick={(e) => e.stopPropagation()}
+                              className="h-6 rounded-lg border border-slate-200 bg-white px-1 text-[10px] font-bold text-slate-600"
+                              aria-label={`حالة الاتصال للطلب ${order.external_order_id}`}
+                            >
+                              {Object.entries(CALL_STATUS_LABELS).map(([value, label]) => (
+                                <option key={value} value={value}>{label}</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
               {stageRows.length > 0 && (
                 <tfoot>
                   <tr className="bg-slate-100/90 font-bold border-t-2 border-slate-200">
-                    <td colSpan={actionable ? 7 : 6} className="px-3.5 py-3 text-slate-700 font-extrabold">
+                    <td colSpan={(actionable ? 7 : 6) + (isLoadingTab ? 1 : 0)} className="px-3.5 py-3 text-slate-700 font-extrabold">
                       إجمالي المرحلة ({stageRows.length} طلب)
                     </td>
                     <td className="px-3.5 py-3 text-center text-sm font-extrabold text-slate-900 num" dir="ltr">
@@ -549,68 +1529,149 @@ export default function OrderLifecycleBoardTab({
             </table>
           </div>
         )}
-        cards={stageRows.map((order) => (
-          <div key={order.id} className="app-card p-3.5 shadow-sm space-y-2.5">
-            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
-              <div className="min-w-0">
-                <span className="block truncate text-sm font-extrabold text-slate-800">{customerName(order.customer_id)}</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono text-[11px] font-bold text-[var(--primary)]" dir="ltr">{order.external_order_id}</span>
-                  <StageBadge stage={order.stage} />
-                </div>
-              </div>
-              <span className="num text-sm font-extrabold text-slate-900" dir="ltr">
-                {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-xs">
-              <div>
-                <span className="block text-[10px] text-slate-500">المنصة / المندوب</span>
-                <span className="font-semibold text-slate-700">
-                  {platformLabel(order.source_app)} • {repName(order.rep_id)}
-                </span>
-              </div>
-              <div className="text-end">
-                <span className="block text-[10px] text-slate-500">عدد الأصناف</span>
-                <span className="num font-bold text-slate-700">{formatNumber(order.lines.length)}</span>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2">
-              {actionable && (
-                <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600">
+        cards={(
+          <>
+            {actionable && stageRows.length > 0 && (
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={isSelected(order.id)}
-                    onChange={() => toggle(order.id)}
+                    checked={stageRows.length > 0 && stageRows.every((row) => isSelected(row.id))}
+                    onChange={() => (stageRows.every((row) => isSelected(row.id)) ? clearSelection() : selectAllCurrent())}
                     className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
                   />
-                  تحديد
+                  تحديد الكل ({stageRows.length})
                 </label>
-              )}
-              {order.stage === 'loading' && (
-                <button
-                  type="button"
-                  className="app-btn app-btn-ghost app-btn-sm text-xs"
-                  onClick={() => { void runPrintLoading([order]) }}
+                <span className="num font-extrabold text-slate-900" dir="ltr">
+                  {formatMoney(stageRows.reduce((sum, row) => sum + orderDisplayTotal(row), 0), { withCurrency: false })}
+                </span>
+              </div>
+            )}
+            {stageRows.map((order, index) => {
+              const isDragOver = isLoadingTab && dragOverOrderId === order.id && draggedOrderId !== order.id
+              const isDragging = isLoadingTab && draggedOrderId === order.id
+              return (
+                <div
+                  key={order.id}
+                  onClick={() => openDetails(order)}
+                  className={`app-card p-3.5 shadow-sm space-y-2.5 transition-colors ${
+                    rowsClickable ? 'cursor-pointer hover:border-sky-300' : ''
+                  } ${isDragging ? 'opacity-50' : ''} ${isDragOver ? 'border-t-2 border-t-[#1a4971] bg-sky-50' : ''}`}
+                  {...dragRowProps(order)}
                 >
-                  طباعة الإذن
-                </button>
-              )}
-              {actionButton(order)}
-            </div>
-          </div>
-        ))}
+                  <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-2">
+                        {isLoadingTab && renderDragHandle(order, index)}
+                        <span className="block truncate text-sm font-extrabold text-slate-800">{customerName(order.customer_id)}</span>
+                      </div>
+                      {isConfirmingTab && renderPhoneControl(order)}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono text-[11px] font-bold text-[var(--primary)]" dir="ltr">{order.external_order_id}</span>
+                        <StageBadge stage={order.stage} />
+                        <span className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${
+                          order.invoice_type === 'cash'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-sky-50 text-sky-700 border-sky-200'
+                        }`}>
+                          {order.invoice_type === 'cash' ? 'نقدي' : 'آجل'}
+                        </span>
+                        {activeStage === 'preparing' && order.pick_wave_id && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-600" dir="ltr">
+                            {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-end shrink-0">
+                      <span className="num text-sm font-extrabold text-slate-900 block" dir="ltr">
+                        {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
+                      </span>
+                      <span className="text-[10px] text-slate-400 font-mono block">{stageDate(order)}</span>
+                    </div>
+                  </div>
+                  {isLoadingTab && (
+                    <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                      <span className="text-[10px] font-bold text-slate-500">العنوان: </span>
+                      {customerAddress(order.customer_id)}
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <div className="min-w-0">
+                      <span className="block text-[10px] text-slate-500">المنصة / المندوب</span>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold text-slate-700">
+                        <span>{platformLabel(order.source_app)}</span>
+                        {isLoadingTab ? renderDriverSelector(order) : <span>• {repName(order.rep_id)}</span>}
+                      </div>
+                    </div>
+                    <div className="text-end shrink-0">
+                      <span className="block text-[10px] text-slate-500">عدد الأصناف</span>
+                      <span className="num font-bold text-slate-700">{formatNumber(order.lines.length)}</span>
+                    </div>
+                  </div>
+                  <div
+                    className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {actionable && (
+                      <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={isSelected(order.id)}
+                          onChange={() => toggle(order.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
+                        />
+                        تحديد
+                      </label>
+                    )}
+                    {order.stage !== 'posted' && order.stage !== 'cancelled' && (
+                      <select
+                        value={order.call_status || 'pending'}
+                        onChange={(e) => recordCall.mutate(
+                          { orderId: order.id, callStatus: e.target.value as 'pending' | 'answered' | 'no_answer' | 'scheduled', employeeId },
+                          { onError: (err) => showToast((err as Error).message) }
+                        )}
+                        onClick={(e) => e.stopPropagation()}
+                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-bold text-slate-600"
+                        aria-label={`حالة الاتصال للطلب ${order.external_order_id}`}
+                      >
+                        {Object.entries(CALL_STATUS_LABELS).map(([value, label]) => (
+                          <option key={value} value={value}>{label}</option>
+                        ))}
+                      </select>
+                    )}
+                    {actionButton(order)}
+                  </div>
+                </div>
+              )
+            })}
+          </>
+        )}
       />
 
       {outcomeOrder && (
         <DeliveryOutcomeModal
+          key={outcomeOrder.id}
           order={outcomeOrder}
           productById={productById}
+          employeeId={employeeId}
           onClose={() => setOutcomeOrder(null)}
           onSaved={(message) => {
             showToast(message)
             changeStage('outcome')
           }}
+        />
+      )}
+
+      {detailOrder && (
+        <MarketplaceOrderDetailsModal
+          order={detailOrder}
+          customer={detailOrder.customer_id ? customerById.get(detailOrder.customer_id) || null : null}
+          repName={repName(detailOrder.rep_id)}
+          productById={productById}
+          sequenceNo={detailOrder.stage === 'loading' ? loadingSequenceById.get(detailOrder.id) || null : null}
+          onClose={() => setDetailOrderId(null)}
         />
       )}
     </div>

@@ -186,7 +186,7 @@ export default function Sheet() {
   }
 
   const defaultTabNames: Record<string, string> = {
-    cash: 'فاتورة نقدي', credit: 'فاتورة آجل', cartona: 'فواتير كرتونة', overdue_invoices: 'الفواتير المتأخرة وغير المسددة', payments: 'المدفوعات', statement: 'كشف حساب العميل',
+    cash: 'فاتورة نقدي', credit: 'فاتورة آجل', cartona: 'مبيعات المنصات', overdue_invoices: 'الفواتير المتأخرة وغير المسددة', payments: 'المدفوعات', statement: 'كشف حساب العميل',
     monthly: 'التقرير الشهري', customers: 'العملاء', returns: 'مرتجعات المبيعات', reps: 'إدارة المناديب',
     suppliers: 'دليل الموردين', supplier_purchases: 'مشتريات الموردين', supplier_returns: 'مرتجعات المشتريات', supplier_payments: 'مدفوعات الموردين', supplier_statement: 'كشف حساب مورد',
     expenses: 'المصاريف', inventory: 'المخزون', products: 'كتالوج الأسعار والمنتجات',
@@ -508,9 +508,12 @@ export default function Sheet() {
               showToast={showToast}
               canViewCash={isManager || repPermissions.view_cash}
               canViewCredit={isManager || repPermissions.view_credit}
+              canViewCustomers={isManager || repPermissions.view_customers}
               canCreateCash={canCreateCashInvoice}
               canCreateCredit={canCreateCreditInvoice}
               canManageLifecycle={isManager}
+              isReadOnly={isReadOnly}
+              canCallCustomers={canCallCustomers}
             />
           )}
           {activeTab === 'overdue_invoices' && <OverdueInvoicesTab repFilter={effectiveRepFilter} reps={reps} showToast={showToast} />}

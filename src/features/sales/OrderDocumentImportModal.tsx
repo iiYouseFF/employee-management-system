@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import Modal from '@/shared/ui/Modal'
 import SearchableSelect from '@/shared/ui/SearchableSelect'
 import { toSearchableOptions, normalizePhoneDigits, normalizeSearchText } from '@/shared/ui/searchableSelectUtils'
@@ -12,7 +13,6 @@ import {
   buildAliasUpsert,
   matchCustomer,
   matchProduct,
-  pickDefaultRepId,
   type CustomerLike,
   type InvoiceType,
   type SoldUnitType,
@@ -34,6 +34,13 @@ type ExtractedOrder = {
   customer_name?: string
   customer_phone?: string
   customer_address?: string
+  discount_amount?: number | string
+  down_payment?: number | string
+  payment_hint?: string
+  invoice_type?: string
+  notes?: string
+  comment?: string
+  due_date?: string
   items?: ExtractedItem[]
 }
 
@@ -220,6 +227,7 @@ export default function OrderDocumentImportModal({
   defaultRepId,
   initialPlatform = 'cartona',
   initialType = 'cash',
+  allowDirectPost = false,
   onClose,
   onSaved,
 }: {
@@ -229,18 +237,22 @@ export default function OrderDocumentImportModal({
   defaultRepId?: string
   initialPlatform?: SourceApp
   initialType?: InvoiceType
+  /** Manager-only: post directly as final invoices instead of lifecycle orders. */
+  allowDirectPost?: boolean
   onClose: () => void
   onSaved: (message: string) => void
 }) {
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [platform, setPlatform] = useState<SourceApp>(initialPlatform)
   const [invoiceType, setInvoiceType] = useState<InvoiceType>(initialType)
+  const [directPost, setDirectPost] = useState(false)
   const [files, setFiles] = useState<PreparedFile[]>([])
   const [parseError, setParseError] = useState('')
   const [parsing, setParsing] = useState(false)
   const [orders, setOrders] = useState<OrderResolution[]>([])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [posting, setPosting] = useState(false)
+  const [bulkRepId, setBulkRepId] = useState(defaultRepId || '')
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [result, setResult] = useState<{ saved: number; failed: number; errors: { externalOrderId: string; message: string }[] } | null>(null)
   const [aliasError, setAliasError] = useState('')
@@ -254,7 +266,12 @@ export default function OrderDocumentImportModal({
   const saveCash = useSaveCashInvoice()
   const saveCredit = useSaveCreditInvoice()
   const upsertCustomer = useUpsertCustomer()
-  const { data: existingOrderKeys = EMPTY_ORDER_KEYS } = useImportedExternalOrderKeys()
+  const queryClient = useQueryClient()
+  const {
+    data: existingOrderKeys = EMPTY_ORDER_KEYS,
+    isLoading: keysLoading,
+    isError: keysError,
+  } = useImportedExternalOrderKeys()
 
   const productById = useMemo(() => {
     const map = new Map<string, Product>()
@@ -347,27 +364,41 @@ export default function OrderDocumentImportModal({
   }
 
   const selectProduct = (orderKey: string, lineIdx: number, productId: string) => {
-    const order = orders.find((o) => o.key === orderKey)
-    const line = order?.lines[lineIdx]
     patchLine(orderKey, lineIdx, { productId, matchType: 'manual' })
-    if (order && line && productId) void persistAlias(platform, line.externalName, productId, line.soldUnitType)
   }
 
   const patchOrder = (orderKey: string, patch: Partial<OrderResolution>) => {
     setOrders((prev) => prev.map((o) => (o.key === orderKey ? { ...o, ...patch } : o)))
   }
 
-  const orderSubtotal = (o: OrderResolution) =>
-    o.lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0)
+  const applyRepToAllOrders = (repId: string) => {
+    setBulkRepId(repId)
+    if (!repId) return
+    setOrders((prev) => prev.map((o) => (isDuplicateNow(o) ? o : { ...o, repId })))
+  }
 
-  const orderValuesValid = (order: OrderResolution) =>
-    order.lines.length > 0 &&
-    order.lines.every((line) => Number(line.qty) > 0 && Number(line.unitPrice) > 0) &&
-    toPiastres(order.discountAmount) >= 0 &&
-    toPiastres(order.discountAmount) <= toPiastres(orderSubtotal(order))
+  const orderSubtotal = useCallback(
+    (order: OrderResolution) =>
+      order.lines.reduce((sum, l) => sum + (Number(l.qty) || 0) * (Number(l.unitPrice) || 0), 0),
+    []
+  )
+
+  const orderValuesValid = useCallback(
+    (order: OrderResolution) =>
+      order.lines.length > 0 &&
+      order.lines.every((line) => Number(line.qty) > 0 && Number(line.unitPrice) > 0) &&
+      toPiastres(order.discountAmount) >= 0 &&
+      toPiastres(order.discountAmount) <= toPiastres(orderSubtotal(order)),
+    [orderSubtotal]
+  )
+
+  const isDuplicateNow = useCallback(
+    (o: OrderResolution) => o.duplicate || existingOrderKeys.has(`${platform}:${o.externalOrderId}`),
+    [existingOrderKeys, platform]
+  )
 
   const resolveOrders = (extracted: ExtractedOrder[]) => {
-    const fallbackRep = defaultRepId || pickDefaultRepId(reps)
+    const fallbackRep = defaultRepId || ''
     const stamp = Date.now().toString(36).toUpperCase()
     const resolved: OrderResolution[] = extracted.map((order, idx) => {
       const externalOrderId = (order.external_order_id || '').trim() || `IMG-${stamp}-${idx + 1}`
@@ -375,7 +406,8 @@ export default function OrderDocumentImportModal({
       const customerName = (order.customer_name || '').trim()
       const customerMatch = matchCustomer(
         { externalOrderId, customerName, phone, address: '', date: '', lines: [] },
-        customers
+        customers,
+        platform
       )
       const duplicate = existingOrderKeys.has(`${platform}:${externalOrderId}`)
       const lines: LineResolution[] = []
@@ -396,9 +428,9 @@ export default function OrderDocumentImportModal({
       }
 
       const needsConfirmation = lines.some((l) => l.matchType !== 'exact') || lines.length === 0
-      const parsedDiscount = Math.max(0, toFiniteNumber((order as any).discount_amount))
-      const parsedDownPayment = Math.max(0, toFiniteNumber((order as any).down_payment))
-      const hintRaw = String((order as any).payment_hint || (order as any).invoice_type || '').toLowerCase()
+      const parsedDiscount = Math.max(0, toFiniteNumber(order.discount_amount))
+      const parsedDownPayment = Math.max(0, toFiniteNumber(order.down_payment))
+      const hintRaw = String(order.payment_hint || order.invoice_type || '').toLowerCase()
       const inferredType: InvoiceType = hintRaw.includes('cash') || hintRaw.includes('نقد') ? 'cash' : hintRaw.includes('credit') || hintRaw.includes('اجل') ? 'credit' : invoiceType
       return {
         key: `${externalOrderId}-${idx}`,
@@ -411,8 +443,8 @@ export default function OrderDocumentImportModal({
         autoCreateCustomer: customerMatch.type === 'new' && !!(customerName || phone),
         repId: fallbackRep,
         discountAmount: parsedDiscount,
-        notes: String((order as any).notes || (order as any).comment || '').trim(),
-        dueDate: String((order as any).due_date || '').trim(),
+        notes: String(order.notes || order.comment || '').trim(),
+        dueDate: String(order.due_date || '').trim(),
         downPayment: parsedDownPayment,
         invoiceType: inferredType,
         include: !duplicate && !needsConfirmation && lines.length > 0,
@@ -473,7 +505,7 @@ export default function OrderDocumentImportModal({
     let invalid = 0
     let duplicate = 0
     for (const o of orders) {
-      if (o.duplicate) { duplicate += 1; continue }
+      if (isDuplicateNow(o)) { duplicate += 1; continue }
       const allMapped = o.lines.length > 0 && o.lines.every((l) => l.productId)
       const customerReady = !!o.customerId || (o.autoCreateCustomer && !!(o.customerName || o.phone))
       const valuesValid = orderValuesValid(o)
@@ -482,10 +514,10 @@ export default function OrderDocumentImportModal({
       if (o.include && allMapped && valuesValid && customerReady && o.repId) ready += 1
     }
     return { total: orders.length, ready, needsMapping, invalid, duplicate }
-  }, [orders])
+  }, [orders, isDuplicateNow, orderValuesValid])
 
   const readyOrders = orders.filter((o) =>
-    !o.duplicate &&
+    !isDuplicateNow(o) &&
     o.include &&
     o.lines.length > 0 &&
     o.lines.every((l) => l.productId) &&
@@ -508,7 +540,19 @@ export default function OrderDocumentImportModal({
   }
 
   const postBatch = async () => {
-    if (posting || readyOrders.length === 0) return
+    if (posting || keysLoading || keysError || readyOrders.length === 0) return
+    await queryClient.refetchQueries({ queryKey: ['imported-external-order-keys'] })
+    const freshKeys = queryClient.getQueryData<Set<string>>(['imported-external-order-keys']) || existingOrderKeys
+    const nowDuplicate = readyOrders.filter((o) => freshKeys.has(`${platform}:${o.externalOrderId}`))
+    if (nowDuplicate.length > 0) {
+      setResult({
+        saved: 0,
+        failed: nowDuplicate.length,
+        errors: nowDuplicate.map((o) => ({ externalOrderId: o.externalOrderId, message: 'طلب مكرر — تم استيراده سابقاً' })),
+      })
+      setStep(3)
+      return
+    }
     setPosting(true)
     setResult(null)
     setProgress({ done: 0, total: readyOrders.length })
@@ -516,7 +560,9 @@ export default function OrderDocumentImportModal({
     let failed = 0
     const errors: { externalOrderId: string; message: string }[] = []
     const customerCache = new Map<string, string>()
-    for (const c of customers) customerCache.set(customerKey(c.name, c.phone), c.id)
+    for (const c of customers) {
+      if (c.platform === platform) customerCache.set(customerKey(c.name, c.phone), c.id)
+    }
 
     for (let i = 0; i < readyOrders.length; i += 1) {
       const order = readyOrders[i]
@@ -535,7 +581,8 @@ export default function OrderDocumentImportModal({
               name: order.customerName || 'عميل جديد',
               phone: order.phone || '',
               address: order.address || null,
-              representative_id: order.repId || null,
+              representative_id: null,
+              platform,
             })
             customerId = (created as { id: string }).id
             createdCustomerId = customerId
@@ -562,28 +609,91 @@ export default function OrderDocumentImportModal({
 
         const invoiceNo = `${platform.toUpperCase()}-${order.externalOrderId}`
         const importedNotes = String(order.notes || '').trim()
-        const notes = [`استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'} (مستند)`, importedNotes].filter(Boolean).join(' — ')
-        const baseInvoice: Record<string, unknown> = {
-          date: order.date,
-          invoice_no: invoiceNo,
-          customer_id: customerId,
-          rep_id: order.repId,
-          item: '',
-          notes,
-          status: 'confirmed',
-          source_app: platform,
-          external_order_id: order.externalOrderId,
-          discount_amount: Math.max(0, Number(order.discountAmount) || 0),
-        }
+        const postAsInvoice = directPost && allowDirectPost
+        const notePrefix = postAsInvoice
+          ? `استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'} (مستند)`
+          : `استيراد ${platform === 'cartona' ? 'كرتونة' : 'مكسب'} (مستند — دورة الطلبات)`
+        const notes = [notePrefix, importedNotes].filter(Boolean).join(' — ')
 
-        if (order.invoiceType === 'cash') {
-          await saveCash.mutateAsync({ invoice: baseInvoice, lines })
+        if (postAsInvoice) {
+          const baseInvoice: Record<string, unknown> = {
+            date: order.date,
+            invoice_no: invoiceNo,
+            customer_id: customerId,
+            rep_id: order.repId,
+            item: '',
+            notes,
+            status: 'confirmed',
+            source_app: platform,
+            external_order_id: order.externalOrderId,
+            discount_amount: Math.max(0, Number(order.discountAmount) || 0),
+          }
+          if (order.invoiceType === 'cash') {
+            await saveCash.mutateAsync({ invoice: baseInvoice, lines })
+          } else {
+            const dueDate = order.dueDate || addDays(order.date, 15)
+            const paid = Math.max(0, Number(order.downPayment) || 0)
+            await saveCredit.mutateAsync({ invoice: { ...baseInvoice, due_date: dueDate, paid }, lines })
+          }
         } else {
-          const dueDate = order.dueDate || addDays(order.date, 15)
-          const paid = Math.max(0, Number(order.downPayment) || 0)
-          await saveCredit.mutateAsync({ invoice: { ...baseInvoice, due_date: dueDate, paid }, lines })
+          const ownerId = await getTenantId()
+          const discountAmount = Math.max(0, Number(order.discountAmount) || 0)
+          const gross = lines.reduce((sum, line) => sum + line.qty * line.unit_price, 0)
+          const netAmount = Math.max(0, Math.round((gross - discountAmount) * 100) / 100)
+          const downPayment = Math.min(netAmount, Math.max(0, Number(order.downPayment) || 0))
+
+          const { data: inserted, error: orderError } = await supabase
+            .from('marketplace_orders')
+            .insert({
+              owner_id: ownerId,
+              source_app: platform,
+              external_order_id: order.externalOrderId,
+              customer_id: customerId,
+              rep_id: order.repId || null,
+              order_date: order.date || getTodayISO(),
+              invoice_type: order.invoiceType,
+              stage: 'confirming',
+              total_amount: netAmount,
+              discount_amount: discountAmount,
+              app_settled_amount: downPayment,
+              due_date: order.invoiceType === 'credit' ? (order.dueDate || addDays(order.date || getTodayISO(), 15)) : null,
+              notes,
+            })
+            .select('id')
+            .single()
+          if (orderError) throw orderError
+
+          const orderId = (inserted as { id: string }).id
+          const { error: linesError } = await supabase
+            .from('marketplace_order_lines')
+            .insert(lines.map((line) => ({
+              owner_id: ownerId,
+              order_id: orderId,
+              product_id: line.product_id,
+              ordered_qty: line.qty,
+              delivered_qty: 0,
+              unit_price: line.unit_price,
+              sold_unit_type: line.sold_unit_type || 'unit',
+              unit_label: line.unit_label || null,
+              conversion_factor: line.conversion_factor || 1,
+            })))
+          if (linesError) {
+            const { error: cleanupError } = await supabase
+              .from('marketplace_orders')
+              .delete()
+              .eq('id', orderId)
+            if (cleanupError) {
+              console.warn('فشل تنظيف رأس الطلب بعد فشل حفظ الأصناف:', cleanupError.message)
+            }
+            throw linesError
+          }
         }
         saved += 1
+        for (const resolutionLine of order.lines) {
+          if (resolutionLine.productId && resolutionLine.matchType !== 'exact') {
+            await persistAlias(platform, resolutionLine.externalName, resolutionLine.productId, resolutionLine.soldUnitType)
+          }
+        }
       } catch (e) {
         failed += 1
         errors.push({ externalOrderId: order.externalOrderId, message: (e as Error).message || 'خطأ غير معروف' })
@@ -598,7 +708,11 @@ export default function OrderDocumentImportModal({
     setPosting(false)
     setResult({ saved, failed, errors })
     setStep(3)
-    if (saved > 0) onSaved(`تم استيراد ${saved} فاتورة${failed ? ` — فشل ${failed}` : ''}`)
+    if (saved > 0) {
+      onSaved(directPost && allowDirectPost
+        ? `تم استيراد ${saved} فاتورة${failed ? ` — فشل ${failed}` : ''}`
+        : `تم إرسال ${saved} طلب إلى مرحلة التأكيد${failed ? ` — فشل ${failed}` : ''}`)
+    }
   }
 
   const title = 'استيراد بالصورة / PDF (كرتونة ومكسب)'
@@ -624,7 +738,11 @@ export default function OrderDocumentImportModal({
               </ul>
             </div>
           )}
-          <p className="text-xs text-slate-500">الفواتير المحفوظة مسجلة الآن في قائمة الفواتير ولن تُستورد مرة أخرى.</p>
+          <p className="text-xs text-slate-500">
+            {directPost && allowDirectPost
+              ? 'الفواتير المحفوظة مسجلة الآن في قائمة الفواتير ولن تُستورد مرة أخرى.'
+              : 'الطلبات المحفوظة موجودة الآن في مرحلة التأكيد داخل دورة الطلبات ولن تُستورد مرة أخرى.'}
+          </p>
         </div>
       </Modal>
     )
@@ -633,10 +751,10 @@ export default function OrderDocumentImportModal({
   return (
     <Modal
       title={title}
-      onClose={onClose}
+      onClose={posting || parsing ? () => {} : onClose}
       wide
       footer={
-        <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-500">
             {step === 2 && (
               <span>جاهز: <span className="font-bold text-emerald-700">{summary.ready}</span> / {summary.total} · مكرر: {summary.duplicate} · يحتاج ربط: {summary.needsMapping} · غير صالح: {summary.invalid}</span>
@@ -648,8 +766,16 @@ export default function OrderDocumentImportModal({
               <button type="button" onClick={() => setStep(1)} disabled={posting} className="app-btn app-btn-ghost px-4 text-xs">رجوع</button>
             )}
             {step === 2 && (
-              <button type="button" onClick={postBatch} disabled={posting || readyOrders.length === 0} className="app-btn app-btn-primary px-5 text-xs font-bold">
-                {posting ? `جاري حفظ ${progress.done} / ${progress.total}...` : `اعتماد وحفظ (${readyOrders.length})`}
+              <button type="button" onClick={postBatch} disabled={posting || keysLoading || keysError || readyOrders.length === 0} className="app-btn app-btn-primary px-5 text-xs font-bold">
+                {posting
+                  ? `جاري حفظ ${progress.done} / ${progress.total}...`
+                  : keysLoading
+                    ? 'جاري فحص الطلبات المستوردة...'
+                    : keysError
+                      ? 'تعذّر فحص الطلبات المستوردة'
+                      : directPost && allowDirectPost
+                        ? `ترحيل مباشر كفواتير (${readyOrders.length})`
+                        : `إرسال لدورة الطلبات (${readyOrders.length})`}
               </button>
             )}
           </div>
@@ -684,6 +810,21 @@ export default function OrderDocumentImportModal({
               </div>
             </div>
           </div>
+
+          {allowDirectPost && (
+            <label className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={directPost}
+                onChange={(e) => setDirectPost(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-[var(--primary)]"
+              />
+              <span>
+                <span className="block font-bold text-amber-900">ترحيل مباشر كفاتورة نهائية (بدون دورة الطلبات)</span>
+                <span className="text-amber-800">الوضع الافتراضي يرسل الطلب إلى مرحلة التأكيد داخل دورة الطلبات. فعّل هذا الخيار فقط عند استيراد مستند قديم مُسلَّم بالفعل.</span>
+              </span>
+            </label>
+          )}
 
           <div
             onDragOver={(e) => e.preventDefault()}
@@ -757,6 +898,23 @@ export default function OrderDocumentImportModal({
             ))}
           </div>
 
+          {orders.some((o) => !isDuplicateNow(o) && !o.repId) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5">
+              <span className="text-xs font-bold text-amber-900">
+                توجد طلبات بدون مندوب — اختر مندوباً لتطبيقه على جميع الطلبات غير المكررة:
+              </span>
+              <div className="w-full sm:w-64">
+                <SearchableSelect
+                  options={toSearchableOptions(reps)}
+                  value={bulkRepId}
+                  onChange={applyRepToAllOrders}
+                  placeholder="تعيين مندوب للجميع..."
+                  searchPlaceholder="ابحث عن مندوب..."
+                />
+              </div>
+            </div>
+          )}
+
           {!aliasLoaded && <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-bold text-slate-600">جاري تحميل الأصناف المعلّمة سابقاً...</div>}
           {aliasError && <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-xs font-bold text-amber-800">{aliasError}</div>}
           {parseError && <div className="rounded-xl bg-rose-50 border border-rose-200 p-3 text-sm text-rose-700 font-medium">{parseError}</div>}
@@ -769,18 +927,22 @@ export default function OrderDocumentImportModal({
           ) : (
             <div className="space-y-2">
               {orders.map((order) => {
-                const isOpen = expanded[order.key] ?? (order.lines.some((l) => !l.productId) || order.duplicate)
+                const dup = isDuplicateNow(order)
+                const isOpen = expanded[order.key] ?? (order.lines.some((l) => !l.productId) || dup)
                 const total = orderTotal(order)
                 return (
                   <div key={order.key} className="rounded-xl border border-slate-200 bg-white">
                     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 cursor-pointer hover:bg-slate-50" onClick={() => setExpanded((p) => ({ ...p, [order.key]: !isOpen }))}>
                       <div className="flex items-center gap-2 min-w-0">
-                        <input type="checkbox" checked={order.include && !order.duplicate} disabled={order.duplicate} onClick={(e) => e.stopPropagation()} onChange={(e) => patchOrder(order.key, { include: e.target.checked })} className="h-4 w-4 accent-[var(--primary)] cursor-pointer" aria-label={`تحديد الطلب ${order.externalOrderId}`} />
+                        <input type="checkbox" checked={order.include && !dup} disabled={dup} onClick={(e) => e.stopPropagation()} onChange={(e) => patchOrder(order.key, { include: e.target.checked })} className="h-4 w-4 accent-[var(--primary)] cursor-pointer" aria-label={`تحديد الطلب ${order.externalOrderId}`} />
                         <span className="font-mono text-xs font-bold text-[var(--primary)]" dir="ltr">#{order.externalOrderId}</span>
                         <span className="text-xs font-semibold text-slate-700 truncate max-w-[160px]">{order.customerName || '—'}</span>
                         {order.autoCreateCustomer && <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold">عميل جديد</span>}
-                        {order.duplicate && <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold">مكرر سابقاً</span>}
-                        {!order.lines.every((l) => l.productId) && !order.duplicate && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">يحتاج ربط صنف</span>}
+                        {dup && <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px] font-bold">مكرر سابقاً</span>}
+                        {!dup && order.lines.length === 0 && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">بدون أصناف</span>}
+                        {!order.lines.every((l) => l.productId) && !dup && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">يحتاج ربط صنف</span>}
+                        {!dup && order.lines.length > 0 && order.lines.every((l) => l.productId) && !orderValuesValid(order) && <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold">بيانات غير صالحة</span>}
+                        {!dup && !order.repId && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">بدون مندوب</span>}
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-[11px] text-slate-400 font-mono" dir="ltr">{order.date}</span>
@@ -828,14 +990,24 @@ export default function OrderDocumentImportModal({
                           </div>
                           <div>
                             <label className="block text-[11px] font-bold text-slate-600 mb-1">نوع الفاتورة</label>
-                            <select className="app-input text-xs" value={order.invoiceType} onChange={(e) => patchOrder(order.key, { invoiceType: e.target.value as InvoiceType })}>
+                            <select
+                              className="app-input text-xs"
+                              value={order.invoiceType}
+                              onChange={(e) => {
+                                const nextType = e.target.value as InvoiceType
+                                patchOrder(order.key, {
+                                  invoiceType: nextType,
+                                  dueDate: nextType === 'cash' ? '' : (order.dueDate || addDays(order.date || getTodayISO(), 15)),
+                                })
+                              }}
+                            >
                               <option value="cash">نقدي</option>
                               <option value="credit">آجل</option>
                             </select>
                           </div>
-                          <div>
+                          <div className={order.invoiceType === 'cash' ? 'opacity-50' : ''}>
                             <label className="block text-[11px] font-bold text-slate-600 mb-1">تاريخ الاستحقاق / القسط</label>
-                            <input type="date" value={order.dueDate} onChange={(e) => patchOrder(order.key, { dueDate: e.target.value })} className="app-input text-xs" dir="ltr" />
+                            <input type="date" value={order.dueDate} disabled={order.invoiceType === 'cash'} onChange={(e) => patchOrder(order.key, { dueDate: e.target.value })} className="app-input text-xs" dir="ltr" />
                           </div>
                           <div>
                             <label className="block text-[11px] font-bold text-slate-600 mb-1">دفعة مقدمة (ج.م)</label>

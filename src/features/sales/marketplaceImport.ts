@@ -360,7 +360,7 @@ function detectCartonaReceipt(matrix: unknown[][]): { headers: string[]; rows: R
     const nonEmpty = cells.filter((c) => c !== '')
     if (nonEmpty.length === 0) continue
     const firstNorm = normalizeCellText(nonEmpty[0])
-    if (isSectionLabel(nonEmpty[0]) || firstNorm === 'طريقه الدفع' || firstNorm === 'طريقه الدفع' || firstNorm === 'payment method') break
+    if (isSectionLabel(nonEmpty[0]) || firstNorm === 'طريقه الدفع' || firstNorm === 'payment method') break
     const joinedNorm = nonEmpty.map((c) => normalizeCellText(c))
     if (joinedNorm.includes('المنتج') && (joinedNorm.includes('الكمية') || joinedNorm.includes('quantity'))) continue
 
@@ -448,7 +448,7 @@ export function attachHeaderMetadata(orders: ParsedOrder[], rows: RawRow[], mapp
     if (dueDateHeader && !order.dueDate) {
       const raw = cell(row, dueDateHeader)
       if (raw) {
-        const looksLikeDate = /(d{1,4}[-/]d{1,2}[-/]d{1,4})/.test(String(raw)) || /^d{5}$/.test(String(raw).trim())
+        const looksLikeDate = /(\d{1,4}[-/]\d{1,2}[-/]\d{1,4})/.test(String(raw)) || /^\d{5}$/.test(String(raw).trim())
         if (looksLikeDate) order.dueDate = normalizeDate(raw)
       }
     }
@@ -538,7 +538,7 @@ export function buildOrders(
       const downPaymentRaw = cell(row, mapping.downPayment)
       const discountFromCol = toNumber(cell(row, mapping.discountAmount))
       const downPayment = toNumber(downPaymentRaw)
-      const looksLikeDate = /(d{1,4}[-/]d{1,2}[-/]d{1,4})/.test(dueDateRaw) || /^d{5}$/.test(dueDateRaw.trim())
+      const looksLikeDate = /(\d{1,4}[-/]\d{1,2}[-/]\d{1,4})/.test(dueDateRaw) || /^\d{5}$/.test(dueDateRaw.trim())
       grouped.set(externalOrderId, {
         externalOrderId,
         customerName,
@@ -580,7 +580,7 @@ export function buildOrders(
     if (notesRaw && !o.notes) o.notes = String(notesRaw).trim()
     if (dueDateRaw && !o.dueDate) {
       const raw = String(dueDateRaw)
-      const looksLikeDate = /(d{1,4}[-/]d{1,2}[-/]d{1,4})/.test(raw) || /^d{5}$/.test(raw.trim())
+      const looksLikeDate = /(\d{1,4}[-/]\d{1,2}[-/]\d{1,4})/.test(raw) || /^\d{5}$/.test(raw.trim())
       if (looksLikeDate) o.dueDate = normalizeDate(raw)
     }
     if (downPaymentRaw !== undefined && downPaymentRaw !== '' && !(Number(o.downPayment) > 0)) {
@@ -597,21 +597,29 @@ export interface CustomerLike {
   id: string
   name: string
   phone?: string | null
+  platform?: string | null
 }
 
 export type CustomerMatch =
   | { type: 'existing'; customer: CustomerLike }
   | { type: 'new' }
 
-export function matchCustomer(order: ParsedOrder, customers: readonly CustomerLike[]): CustomerMatch {
+export function matchCustomer(
+  order: ParsedOrder,
+  customers: readonly CustomerLike[],
+  platform?: SourceApp
+): CustomerMatch {
+  const candidates = platform
+    ? customers.filter((c) => c.platform === platform)
+    : customers.filter((c) => !c.platform)
   const phone = normalizePhoneDigits(order.phone)
   if (phone) {
-    const byPhone = customers.find((c) => normalizePhoneDigits(c.phone ?? '') === phone)
+    const byPhone = candidates.find((c) => normalizePhoneDigits(c.phone ?? '') === phone)
     if (byPhone) return { type: 'existing', customer: byPhone }
   }
   const name = normalizeSearchText(order.customerName)
   if (name) {
-    const byName = customers.find((c) => normalizeSearchText(c.name) === name)
+    const byName = candidates.find((c) => normalizeSearchText(c.name) === name)
     if (byName) return { type: 'existing', customer: byName }
   }
   return { type: 'new' }
@@ -695,10 +703,10 @@ export interface AliasUpsert {
 }
 
 
-/** Pick default rep for imports: prefers كرتونة/Cartona by name, else first rep. */
+/** Pick default rep when preferred names match; otherwise fall back to the first active rep. */
 export function pickDefaultRepId(
   reps: readonly { id: string; name: string }[],
-  preferredNames: string[] = ['كرتونة', 'كرتونه', 'cartona']
+  preferredNames: string[] = []
 ): string {
   const norm = (v: string) => normalizeSearchText(v)
   for (const wanted of preferredNames.map(norm)) {

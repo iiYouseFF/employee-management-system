@@ -41,7 +41,7 @@ export function useCustomerLiveBalances() {
 export function useUpsertCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ name, phone, address, representative_id, representative_name, opening_balance, credit_limit }: { name: string, phone?: string, address?: string | null, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
+    mutationFn: async ({ name, phone, address, representative_id, representative_name, opening_balance, credit_limit, platform }: { name: string, phone?: string, address?: string | null, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput, platform?: string | null }) => {
       const tenantId = await getTenantId()
       const { data, error } = await supabase
         .from('customers')
@@ -49,8 +49,9 @@ export function useUpsertCustomer() {
           name,
           phone: phone || '',
           address: address?.trim() || null,
-          representative_id: representative_id || null,
-          representative_name: representative_name || null,
+          representative_id: platform ? null : (representative_id || null),
+          representative_name: platform ? null : (representative_name || null),
+          platform: platform || null,
           opening_balance: parseMoneyInput(opening_balance),
           credit_limit: parseMoneyInput(credit_limit),
           owner_id: tenantId,
@@ -75,7 +76,7 @@ export function useUpsertCustomer() {
 export function useUpdateCustomer() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async ({ id, name, phone, address, representative_id, representative_name, opening_balance, credit_limit }: { id: string, name: string, phone: string, address?: string | null, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput }) => {
+    mutationFn: async ({ id, name, phone, address, representative_id, representative_name, opening_balance, credit_limit, platform }: { id: string, name: string, phone: string, address?: string | null, representative_id?: string | null, representative_name?: string | null, opening_balance?: NumericInput, credit_limit?: NumericInput, platform?: string | null }) => {
       const trimmedPhone = String(phone || '').trim()
       if (!trimmedPhone) throw new Error('رقم هاتف العميل مطلوب')
       const { data, error } = await supabase
@@ -84,8 +85,9 @@ export function useUpdateCustomer() {
           name,
           phone: trimmedPhone,
           address: address?.trim() || null,
-          representative_id: representative_id || null,
-          representative_name: representative_name || null,
+          representative_id: platform ? null : (representative_id || null),
+          representative_name: platform ? null : (representative_name || null),
+          platform: platform || null,
           opening_balance: parseMoneyInput(opening_balance),
           credit_limit: parseMoneyInput(credit_limit),
         })

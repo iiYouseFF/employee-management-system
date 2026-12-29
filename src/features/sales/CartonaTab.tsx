@@ -30,8 +30,10 @@ import InvoiceDetailsModal from '@/features/sales/InvoiceDetailsModal'
 import PostSaveInvoicePrintPrompt from '@/features/sales/PostSaveInvoicePrintPrompt'
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import PayCreditInvoiceButton from '@/features/payments/PayCreditInvoiceButton'
+import CustomersTab from '@/features/customers/CustomersTab'
+import { isPlatformApp, platformMatches, PLATFORM_APPS, PLATFORM_LABELS, type PlatformFilter } from '@/features/sales/platforms'
 
-type CartonaSubTab = 'cash' | 'credit' | 'discounted' | 'lifecycle'
+type CartonaSubTab = 'cash' | 'credit' | 'discounted' | 'customers' | 'lifecycle'
 
 interface DiscountedCartonaInvoice {
   key: string
@@ -45,6 +47,8 @@ interface DiscountedCartonaInvoice {
   discount_amount: number
   subtotal_amount: number
   remaining: number
+  paid: number
+  linked_payments: number
   status: string | null
   created_at: string
   raw: Record<string, unknown>
@@ -56,9 +60,12 @@ interface CartonaTabProps {
   showToast: (msg: string) => void
   canViewCash: boolean
   canViewCredit: boolean
+  canViewCustomers: boolean
   canCreateCash: boolean
   canCreateCredit: boolean
   canManageLifecycle: boolean
+  isReadOnly: boolean
+  canCallCustomers: boolean
 }
 
 const formatDate = (value?: string | null) =>
@@ -72,7 +79,9 @@ function DiscountedCartonaSection({
   canViewCredit,
   canCreateCash,
   canCreateCredit,
-}: Omit<CartonaTabProps, 'canManageLifecycle'>) {
+  canManageLifecycle,
+  platformFilter = 'all',
+}: Pick<CartonaTabProps, 'repFilter' | 'reps' | 'showToast' | 'canViewCash' | 'canViewCredit' | 'canCreateCash' | 'canCreateCredit' | 'canManageLifecycle'> & { platformFilter?: PlatformFilter }) {
   const { data: cashRaw = [], isLoading: cashLoading, error: cashError } = useCashInvoices(repFilter, { enabled: canViewCash })
   const { data: creditRaw = [], isLoading: creditLoading, error: creditError } = useCreditInvoices(repFilter, { enabled: canViewCredit })
   const { data: allCreditInvoices = [] } = useCreditInvoices(undefined, { enabled: canCreateCredit })
@@ -93,7 +102,7 @@ function DiscountedCartonaSection({
 
   const customerById = useMemo(() => {
     const map = new Map<string, { name: string; phone: string | null }>()
-    for (const c of customers as { id: string; name: string; phone?: string | null }[]) {
+    for (const c of customers as { id: string; name: string; phone?: string | null; platform?: string | null }[]) {
       map.set(c.id, { name: c.name, phone: c.phone ?? null })
     }
     return map
@@ -107,7 +116,7 @@ function DiscountedCartonaSection({
 
     if (canViewCash) {
       for (const inv of cashRaw as Record<string, unknown>[]) {
-        if (inv.source_app !== 'cartona') continue
+        if (!platformMatches(inv.source_app, platformFilter)) continue
         const discount = Number(inv.discount_amount || 0)
         if (discount <= 0) continue
         const amount = Number(inv.amount || 0)
@@ -123,6 +132,8 @@ function DiscountedCartonaSection({
           discount_amount: discount,
           subtotal_amount: amount + discount,
           remaining: 0,
+          paid: amount,
+          linked_payments: 0,
           status: inv.status ? String(inv.status) : 'confirmed',
           created_at: String(inv.created_at || inv.date || ''),
           raw: inv,
@@ -132,7 +143,7 @@ function DiscountedCartonaSection({
 
     if (canViewCredit) {
       for (const inv of creditRaw as Record<string, unknown>[]) {
-        if (inv.source_app !== 'cartona') continue
+        if (!platformMatches(inv.source_app, platformFilter)) continue
         const discount = Number(inv.discount_amount || 0)
         if (discount <= 0) continue
         const amount = Number(inv.amount || 0)
@@ -148,6 +159,8 @@ function DiscountedCartonaSection({
           discount_amount: discount,
           subtotal_amount: amount + discount,
           remaining: Number(inv.remaining || 0),
+          paid: Number(inv.paid || 0),
+          linked_payments: Number(inv.linked_payments || 0),
           status: inv.status ? String(inv.status) : null,
           created_at: String(inv.created_at || inv.date || ''),
           raw: inv,
@@ -160,7 +173,7 @@ function DiscountedCartonaSection({
       return b.created_at.localeCompare(a.created_at)
     })
     return rows
-  }, [cashRaw, creditRaw, canViewCash, canViewCredit])
+  }, [cashRaw, creditRaw, canViewCash, canViewCredit, platformFilter])
 
   const [searchTerm, setSearchTerm] = useState('')
   const { preset, from, to, setPreset, setFrom, setTo, reset } = useDatePreset('all')
@@ -185,6 +198,7 @@ function DiscountedCartonaSection({
   const totals = useMemo(() => {
     return filteredRows.reduce(
       (acc, row) => {
+        if (row.status === 'cancelled' || row.status === 'draft') return acc
         acc.subtotal += row.subtotal_amount
         acc.discount += row.discount_amount
         acc.net += row.amount
@@ -220,37 +234,62 @@ function DiscountedCartonaSection({
   const nextCreditNo = () => {
     const used = new Set((allCreditInvoices as Record<string, unknown>[]).map((inv) => String(inv.invoice_no || '')))
     let n = 2000 + allCreditInvoices.length + 1
-    while (used.has(`CARTONA-A-${n}`)) n += 1
-    return `CARTONA-A-${n}`
+    while (used.has(`PLATFORM-A-${n}`)) n += 1
+    return `PLATFORM-A-${n}`
+  }
+
+  const defaultPlatform = platformFilter === 'all' ? 'cartona' : platformFilter
+
+  const renderStatusBadge = (row: DiscountedCartonaInvoice) => {
+    if (row.invoiceType === 'cash') {
+      if (row.status === 'draft') {
+        return <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold text-[10px]">مسودة</span>
+      }
+      if (row.status === 'cancelled') {
+        return <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px]">ملغاة</span>
+      }
+      return <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[10px]">مؤكدة</span>
+    }
+    if (row.status === 'draft') {
+      return <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold text-[10px]">مسودة (حجز)</span>
+    }
+    if (row.status === 'cancelled') {
+      return <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px]">ملغاة</span>
+    }
+    if (row.remaining <= 0) {
+      return <span className="badge badge-success">مسدد بالكامل</span>
+    }
+    if (row.paid > 0 || row.linked_payments > 0) {
+      return <span className="badge badge-warning">مسدد جزئياً</span>
+    }
+    return <span className="badge badge-danger">غير مسدد</span>
   }
 
   const openNewDiscountedCash = () => {
-    const defaultRep = repFilter !== 'all' ? repFilter : (reps.find((r) => { const n = (r.name || '').trim(); return n === 'كرتونة' || n === 'كرتونه' || n.toLowerCase().includes('cartona'); })?.id || reps[0]?.id || '')
     setEditingCash({
       date: getTodayISO(),
-      invoice_no: `CARTONA-${Date.now().toString().slice(-6)}`,
+      invoice_no: `PLATFORM-${Date.now().toString().slice(-6)}`,
       customer_id: '',
-      rep_id: defaultRep,
+      rep_id: '',
       item: '',
-      notes: 'فواتير كرتونة — خصم',
+      notes: 'مبيعات المنصات — خصم',
       discount_amount: 0,
-      source_app: 'cartona',
+      source_app: defaultPlatform,
     })
   }
 
   const openNewDiscountedCredit = () => {
-    const defaultRep = repFilter !== 'all' ? repFilter : (reps.find((r) => { const n = (r.name || '').trim(); return n === 'كرتونة' || n === 'كرتونه' || n.toLowerCase().includes('cartona'); })?.id || reps[0]?.id || '')
     const today = getTodayISO()
     setEditingCredit({
       date: today,
       invoice_no: nextCreditNo(),
       customer_id: '',
-      rep_id: defaultRep,
+      rep_id: '',
       item: '',
       due_date: addDays(today, 15),
       paid: 0,
       discount_amount: 0,
-      source_app: 'cartona',
+      source_app: defaultPlatform,
     })
   }
 
@@ -280,7 +319,7 @@ function DiscountedCartonaSection({
         })),
         companyName: settings?.title || 'المؤسسة المصرية لتوزيع المواد الغذائية',
         dir: document.documentElement.dir === 'ltr' ? 'ltr' : 'rtl',
-        title: 'فواتير كرتونة ذات الخصومات المحددة',
+        title: 'فواتير المنصات ذات الخصومات المحددة',
         paperSize,
       })
       if (result.printed && result.failed === 0) selection.clear()
@@ -303,15 +342,21 @@ function DiscountedCartonaSection({
     }
     if (!confirm(`هل أنت متأكد من حذف ${deletable.length} فاتورة؟ سيُعكس تأثيرها على المخزون.`)) return
     let failed = 0
+    let firstError = ''
     for (const row of deletable) {
       try {
         if (row.invoiceType === 'cash') await deleteCash.mutateAsync(row.id)
         else await deleteCredit.mutateAsync(row.id)
-      } catch {
+      } catch (e) {
         failed += 1
+        if (!firstError) firstError = (e as Error).message || 'خطأ غير معروف'
       }
     }
-    showToast(failed ? `تم حذف ${deletable.length - failed} فاتورة وفشل ${failed}` : `تم حذف ${deletable.length} فاتورة`)
+    showToast(
+      failed
+        ? `تم حذف ${deletable.length - failed} فاتورة وفشل ${failed} (${firstError})`
+        : `تم حذف ${deletable.length} فاتورة`
+    )
     selection.clear()
   }
 
@@ -338,14 +383,14 @@ function DiscountedCartonaSection({
             <span>الصافي:</span>
             <span className="num font-extrabold text-sm">{formatMoney(totals.net)}</span>
           </div>
-          {canCreateCash && (
+          {canCreateCash && canManageLifecycle && (
             <button type="button" onClick={openNewDiscountedCash} className="app-btn app-btn-primary">
-              + فاتورة نقدية بخصم
+              + طلب نقدي بخصم
             </button>
           )}
-          {canCreateCredit && (
+          {canCreateCredit && canManageLifecycle && (
             <button type="button" onClick={openNewDiscountedCredit} className="app-btn app-btn-secondary">
-              + فاتورة آجلة بخصم
+              + طلب آجل بخصم
             </button>
           )}
         </div>
@@ -381,7 +426,7 @@ function DiscountedCartonaSection({
         loading={isLoading}
         error={hasError ? 'تعذّر تحميل الفواتير ذات الخصومات. أعد المحاولة لاحقاً.' : undefined}
         hasData={filteredRows.length > 0}
-        empty="لا توجد فواتير كرتونة بخصومات مطابقة للفلاتر الحالية."
+        empty="لا توجد فواتير منصات بخصومات مطابقة للفلاتر الحالية."
         table={(
           <>
             <div className="hidden md:block overflow-x-auto rounded-2xl border border-border shadow-sm">
@@ -409,7 +454,7 @@ function DiscountedCartonaSection({
                     <th className="text-center w-28">الخصم</th>
                     <th className="text-center w-32 font-bold">الصافي (ج.م)</th>
                     <th className="text-center w-28">الحالة</th>
-                    <th className="text-center w-36">الإجراءات</th>
+                    <th className="text-center min-w-[190px]">الإجراءات</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -448,15 +493,20 @@ function DiscountedCartonaSection({
                           </button>
                         </td>
                         <td className="text-center text-xs whitespace-nowrap">
-                          {row.invoiceType === 'cash' ? (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[10px]">
-                              نقدي
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200 font-bold text-[10px]">
-                              آجل
-                            </span>
-                          )}
+                          <div className="inline-flex flex-col items-center gap-0.5">
+                            {row.invoiceType === 'cash' ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold text-[10px]">
+                                نقدي
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200 font-bold text-[10px]">
+                                آجل
+                              </span>
+                            )}
+                            {isPlatformApp(row.raw.source_app) && (
+                              <span className="app-pill app-pill-primary text-[10px] px-1.5 py-0">{PLATFORM_LABELS[row.raw.source_app]}</span>
+                            )}
+                          </div>
                         </td>
                         <td className="font-semibold text-slate-800">{customerName(row.customer_id)}</td>
                         <td className="text-center text-xs">
@@ -474,21 +524,7 @@ function DiscountedCartonaSection({
                           {formatMoney(row.amount, { withCurrency: false })}
                         </td>
                         <td className="text-center text-xs whitespace-nowrap">
-                          {row.invoiceType === 'cash' ? (
-                            row.status === 'draft' ? (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-bold text-[10px]">مسودة</span>
-                            ) : row.status === 'cancelled' ? (
-                              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 text-[10px]">ملغاة</span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[10px]">مؤكدة</span>
-                            )
-                          ) : row.status === 'مسدد' ? (
-                            <span className="badge badge-success">مسدد بالكامل</span>
-                          ) : row.status === 'جزئي' ? (
-                            <span className="badge badge-warning">مسدد جزئياً</span>
-                          ) : (
-                            <span className="badge badge-danger">{row.status || 'غير مسدد'}</span>
-                          )}
+                          {renderStatusBadge(row)}
                         </td>
                         <td>
                           <div className="flex flex-nowrap justify-center gap-1">
@@ -581,16 +617,20 @@ function DiscountedCartonaSection({
                             <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${row.invoiceType === 'cash' ? 'bg-emerald-50 text-emerald-700' : 'bg-sky-50 text-sky-700'}`}>
                               {row.invoiceType === 'cash' ? 'نقدي' : 'آجل'}
                             </span>
+                            {isPlatformApp(row.raw.source_app) && (
+                              <span className="app-pill app-pill-primary text-[10px] px-1.5 py-0">{PLATFORM_LABELS[row.raw.source_app]}</span>
+                            )}
                           </div>
                         </div>
                       </div>
-                      <div className="text-end">
+                      <div className="text-end shrink-0">
                         <span className="font-num font-extrabold text-emerald-700 text-base block" dir="ltr">
                           {formatMoney(row.amount)}
                         </span>
-                        <span className="text-[10px] font-bold text-amber-700">
+                        <span className="text-[10px] font-bold text-amber-700 block">
                           خصم: {formatMoney(row.discount_amount)}
                         </span>
+                        <div className="mt-1">{renderStatusBadge(row)}</div>
                       </div>
                     </div>
 
@@ -605,7 +645,7 @@ function DiscountedCartonaSection({
                       </div>
                     </div>
 
-                    <div className="flex gap-2 border-t border-slate-100 pt-1">
+                    <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-2">
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); setViewing({ id: row.id, type: row.invoiceType }) }}
@@ -672,9 +712,10 @@ function DiscountedCartonaSection({
         <CashInvoiceModal
           invoice={editingCash}
           reps={reps}
-          customers={customers as { id: string; name: string; representative_id?: string | null }[]}
+          customers={customers as { id: string; name: string; representative_id?: string | null; platform?: string | null }[]}
           products={products}
           stockMap={stockMap}
+          platformScope
           onClose={() => setEditingCash(null)}
           onSaved={(msg, savedInvoiceId, status, isNew) => {
             showToast(msg)
@@ -691,9 +732,10 @@ function DiscountedCartonaSection({
         <CreditInvoiceModal
           invoice={editingCredit}
           reps={reps}
-          customers={customers as { id: string; name: string; representative_id?: string | null }[]}
+          customers={customers as { id: string; name: string; representative_id?: string | null; platform?: string | null }[]}
           products={products}
           stockMap={stockMap}
+          platformScope
           onClose={() => setEditingCredit(null)}
           onSaved={(msg, savedInvoiceId, status, isNew) => {
             showToast(msg)
@@ -721,19 +763,20 @@ function DiscountedCartonaSection({
 }
 
 export default function CartonaTab(props: CartonaTabProps) {
-  const { repFilter, reps, showToast, canViewCash, canViewCredit, canCreateCash, canCreateCredit, canManageLifecycle } = props
+  const { repFilter, reps, showToast, canViewCash, canViewCredit, canViewCustomers, canCreateCash, canCreateCredit, canManageLifecycle, isReadOnly, canCallCustomers } = props
   const { data: cashRaw = [] } = useCashInvoices(repFilter, { enabled: canViewCash })
   const { data: creditRaw = [] } = useCreditInvoices(repFilter, { enabled: canViewCredit })
 
   const defaultSubTab: CartonaSubTab = canViewCash ? 'cash' : canViewCredit ? 'credit' : 'discounted'
   const [subTabState, setSubTab] = useState<CartonaSubTab>(defaultSubTab)
+  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all')
 
   const counts = useMemo(() => {
     const cashList = canViewCash
-      ? (cashRaw as Record<string, unknown>[]).filter((inv) => inv.source_app === 'cartona')
+      ? (cashRaw as Record<string, unknown>[]).filter((inv) => platformMatches(inv.source_app, platformFilter))
       : []
     const creditList = canViewCredit
-      ? (creditRaw as Record<string, unknown>[]).filter((inv) => inv.source_app === 'cartona')
+      ? (creditRaw as Record<string, unknown>[]).filter((inv) => platformMatches(inv.source_app, platformFilter))
       : []
     const discountedCount = [...cashList, ...creditList].filter(
       (inv) => Number(inv.discount_amount || 0) > 0
@@ -743,7 +786,7 @@ export default function CartonaTab(props: CartonaTabProps) {
       credit: creditList.length,
       discounted: discountedCount,
     }
-  }, [cashRaw, creditRaw, canViewCash, canViewCredit])
+  }, [cashRaw, creditRaw, canViewCash, canViewCredit, platformFilter])
 
   const availableTabs = useMemo(() => {
     const tabs: { id: CartonaSubTab; label: string; count?: number }[] = []
@@ -752,10 +795,11 @@ export default function CartonaTab(props: CartonaTabProps) {
     if (canViewCash || canViewCredit) {
       tabs.push({ id: 'discounted', label: 'فواتير ذات خصومات', count: counts.discounted })
     }
-    // Manager-only: the 6-stage delivery/custody board carries its own live counts.
+    if (canViewCustomers) tabs.push({ id: 'customers', label: 'عملاء المنصات' })
+    // Manager-only: the 7-stage delivery/custody board carries its own live counts.
     if (canManageLifecycle) tabs.push({ id: 'lifecycle', label: 'دورة الطلبات' })
     return tabs
-  }, [canViewCash, canViewCredit, counts, canManageLifecycle])
+  }, [canViewCash, canViewCredit, canViewCustomers, counts, canManageLifecycle])
 
   const activeSubTab = availableTabs.some((t) => t.id === subTabState)
     ? subTabState
@@ -764,10 +808,32 @@ export default function CartonaTab(props: CartonaTabProps) {
   return (
     <div className="app-page space-y-5">
       <PageHeader
-        title="فواتير كرتونة"
-        subtitle={`إدارة طلبات وفواتير منصة كرتونة (نقدي، آجل، خصومات${canManageLifecycle ? '، ودورة تسليم الطلبات' : ''}) مع الاستيراد المباشر.`}
+        title="مبيعات المنصات"
+        subtitle={`إدارة طلبات وفواتير منصتي كرتونة ومكسب، منفصلة عن البيع المباشر (نقدي، آجل، خصومات، عملاء المنصات${canManageLifecycle ? '، ودورة تسليم الطلبات' : ''}).`}
         count={`${counts.cash + counts.credit} فاتورة`}
       />
+
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+        <span className="text-xs font-bold text-slate-500">المنصة:</span>
+        {(['all', ...PLATFORM_APPS] as PlatformFilter[]).map((app) => {
+          const active = platformFilter === app
+          const label = app === 'all' ? 'الكل' : PLATFORM_LABELS[app]
+          return (
+            <button
+              key={app}
+              type="button"
+              onClick={() => setPlatformFilter(app)}
+              className={`rounded-lg px-3 py-1 text-xs font-bold transition-all ${
+                active
+                  ? 'bg-[#1a4971] text-white shadow-sm'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {label}
+            </button>
+          )
+        })}
+      </div>
 
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
         {availableTabs.map((tab) => {
@@ -800,28 +866,35 @@ export default function CartonaTab(props: CartonaTabProps) {
 
       {activeSubTab === 'cash' && canViewCash && (
         <CashTab
+          key={platformFilter}
           repFilter={repFilter}
           reps={reps}
           showToast={showToast}
           isReadOnly={!canCreateCash}
-          sourceFilter="cartona"
+          sourceFilter="platform"
+          platformFilter={platformFilter}
+          allowDirectPost={canManageLifecycle}
           embedded
         />
       )}
 
       {activeSubTab === 'credit' && canViewCredit && (
         <CreditTab
+          key={platformFilter}
           repFilter={repFilter}
           reps={reps}
           showToast={showToast}
           isReadOnly={!canCreateCredit}
-          sourceFilter="cartona"
+          sourceFilter="platform"
+          platformFilter={platformFilter}
+          allowDirectPost={canManageLifecycle}
           embedded
         />
       )}
 
       {activeSubTab === 'discounted' && (
         <DiscountedCartonaSection
+          key={platformFilter}
           repFilter={repFilter}
           reps={reps}
           showToast={showToast}
@@ -829,6 +902,19 @@ export default function CartonaTab(props: CartonaTabProps) {
           canViewCredit={canViewCredit}
           canCreateCash={canCreateCash}
           canCreateCredit={canCreateCredit}
+          canManageLifecycle={canManageLifecycle}
+          platformFilter={platformFilter}
+        />
+      )}
+
+      {activeSubTab === 'customers' && canViewCustomers && (
+        <CustomersTab
+          key={platformFilter}
+          showToast={showToast}
+          isReadOnly={isReadOnly}
+          canCallCustomers={canCallCustomers}
+          scope="platform"
+          platformFilter={platformFilter}
         />
       )}
 
@@ -837,6 +923,7 @@ export default function CartonaTab(props: CartonaTabProps) {
           repFilter={repFilter}
           reps={reps}
           showToast={showToast}
+          platformFilter={platformFilter}
           embedded
         />
       )}

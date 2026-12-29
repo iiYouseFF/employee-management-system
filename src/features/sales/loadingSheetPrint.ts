@@ -13,12 +13,18 @@ export interface LoadingSheetLine {
 }
 
 export interface LoadingSheetOrder {
+  sequenceNo?: number
   sourceApp: string
   externalOrderId: string
+  orderDate?: string
   customerName: string
+  customerPhone?: string
+  customerAddress?: string
+  repName?: string
   invoiceType: string
   discountAmount: number
   total: number
+  notes?: string
   lines: LoadingSheetLine[]
 }
 
@@ -42,83 +48,158 @@ function esc(value: string | number | null | undefined): string {
 const platformName = (app: string) => (app === 'cartona' ? 'كرتونة' : app === 'maxab' ? 'مكسب' : app)
 
 const SHEET_CSS = `
-  .loading-table th, .loading-table td { padding: 3px 4px; font-size: 10px; }
+  .loading-invoice-page {
+    page-break-after: always;
+    break-after: page;
+  }
+  .loading-invoice-page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  @media print {
+    .loading-invoice-page {
+      page-break-after: always;
+      break-after: page;
+    }
+    .loading-invoice-page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+  }
+  .loading-seq-badge {
+    display: inline-block;
+    min-width: 28px;
+    padding: 2px 8px;
+    margin-inline-end: 6px;
+    border-radius: 6px;
+    background: #1a4971;
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 800;
+    text-align: center;
+    vertical-align: middle;
+  }
+  .loading-customer-box {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 10px;
+    margin: 0 0 8px;
+    padding: 6px 8px;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    font-size: 10.5px;
+    break-inside: avoid;
+  }
+  .loading-customer-box .full { grid-column: 1 / -1; }
+  .loading-customer-label { color: #475569; font-weight: 700; }
+  .loading-customer-value { color: #0f172a; font-weight: 800; }
+  .loading-table th, .loading-table td { padding: 3px 5px; font-size: 10px; }
+  .loading-table tr { break-inside: avoid; page-break-inside: avoid; }
   .loading-table .num { white-space: nowrap; }
-  .loading-order-row td { background: #eef4fb; font-weight: 800; }
+  .loading-totals { break-inside: avoid; page-break-inside: avoid; }
+  .loading-note {
+    margin: 8px 0 0;
+    padding: 5px 8px;
+    background: #fffbeb;
+    border: 1px solid #fde68a;
+    border-radius: 6px;
+    font-size: 10px;
+    color: #78350f;
+    break-inside: avoid;
+  }
   .pdf-signatures {
     display: flex;
     justify-content: space-between;
-    gap: 12px;
-    margin-top: 10px;
+    gap: 10px;
+    margin-top: 14px;
+    padding-top: 6px;
     font-size: 10px;
     font-weight: 700;
     break-inside: avoid;
+    page-break-inside: avoid;
   }
 `
 
-export function buildLoadingSheetHtml(input: LoadingSheetInput): string {
-  const dir = input.dir ?? 'rtl'
-  const orders = input.orders || []
-  const itemCount = orders.reduce((sum, order) => sum + order.lines.length, 0)
-  const grossTotal = orders.reduce((sum, order) => sum + order.total + order.discountAmount, 0)
-  const discountTotal = orders.reduce((sum, order) => sum + order.discountAmount, 0)
-  const netTotal = orders.reduce((sum, order) => sum + order.total, 0)
+function round2(value: number): number {
+  return Math.round(value * 100) / 100
+}
 
-  const bodyRows = orders.length
-    ? orders
-        .map((order) => {
-          const header = `
-            <tr class="loading-order-row">
-              <td colspan="2">
-                ${esc(platformName(order.sourceApp))} — ${esc(order.externalOrderId)}
-                <span class="pdf-meta-item">${esc(order.invoiceType === 'cash' ? 'نقدي' : 'آجل')}</span>
-              </td>
-              <td class="num">${esc(order.customerName)}</td>
-              <td colspan="2"></td>
-            </tr>`
-          const lines = order.lines
-            .map(
-              (line) => `
-              <tr>
-                <td></td>
-                <td>${esc(line.productName)}</td>
-                <td></td>
-                <td class="num">${esc(formatNumber(line.qty))} ${esc(line.unitLabel)}</td>
-                <td class="num">${esc(formatMoney(line.total))}</td>
-              </tr>`
-            )
-            .join('')
-          return header + lines
-        })
+function buildSingleInvoicePage(
+  order: LoadingSheetOrder,
+  index: number,
+  totalCount: number,
+  companyName: string,
+  sheetDate: string,
+  fallbackRepName: string,
+  dir: Direction
+): string {
+  const sequenceNo = order.sequenceNo && order.sequenceNo > 0 ? order.sequenceNo : index + 1
+  const linesGross = round2(
+    order.lines.reduce((sum, line) => sum + (Number(line.total) || (Number(line.qty) || 0) * (Number(line.unitPrice) || 0)), 0)
+  )
+  const discountAmount = Math.max(0, Number(order.discountAmount) || 0)
+  const netTotal = Number(order.total) || Math.max(0, round2(linesGross - discountAmount))
+  const grossTotal = linesGross > 0 ? linesGross : round2(netTotal + discountAmount)
+  const phone = (order.customerPhone || '').trim()
+  const address = (order.customerAddress || '').trim()
+  const repLabel = (order.repName || fallbackRepName || '-').trim() || '-'
+  const paymentLabel = order.invoiceType === 'cash' ? 'نقدي' : 'آجل'
+
+  const lineRows = order.lines.length
+    ? order.lines
+        .map(
+          (line, lineIdx) => `
+          <tr>
+            <td class="num">${esc(formatNumber(lineIdx + 1))}</td>
+            <td>${esc(line.productName)}</td>
+            <td class="num">${esc(formatNumber(line.qty))} ${esc(line.unitLabel)}</td>
+            <td class="num">${esc(formatMoney(line.unitPrice, { withCurrency: false }))}</td>
+            <td class="num">${esc(formatMoney(line.total, { withCurrency: false }))}</td>
+          </tr>`
+        )
         .join('')
-    : `<tr><td colspan="5" class="pdf-empty">لا توجد طلبات محمّلة</td></tr>`
+    : `<tr><td colspan="5" class="pdf-empty">لا توجد أصناف مسجّلة على هذه الفاتورة</td></tr>`
 
   const bodyHtml = `
-    <style>${SHEET_CSS}</style>
+    <div class="loading-customer-box">
+      <div>
+        <span class="loading-customer-label">العميل: </span>
+        <span class="loading-customer-value">${esc(order.customerName || 'غير مسجل')}</span>
+      </div>
+      <div>
+        <span class="loading-customer-label">الهاتف: </span>
+        <span class="loading-customer-value" dir="ltr">${esc(phone || 'غير مسجل')}</span>
+      </div>
+      <div class="full">
+        <span class="loading-customer-label">العنوان: </span>
+        <span class="loading-customer-value">${esc(address || 'غير مسجل')}</span>
+      </div>
+    </div>
     <section class="pdf-section">
-      <h3 class="pdf-section-title">أصناف التحميل</h3>
+      <h3 class="pdf-section-title">أصناف الفاتورة (${esc(formatNumber(order.lines.length))})</h3>
       <div class="pdf-table-wrap">
         <table class="pdf-table loading-table">
           <thead>
             <tr>
-              <th style="width:4%"></th>
-              <th style="width:34%">الطلب / الصنف</th>
-              <th style="width:20%">العميل</th>
-              <th style="width:14%">الكمية</th>
-              <th style="width:28%" class="num">القيمة</th>
+              <th style="width:6%">#</th>
+              <th style="width:42%">الصنف</th>
+              <th style="width:18%" class="num">الكمية</th>
+              <th style="width:16%" class="num">السعر</th>
+              <th style="width:18%" class="num">الإجمالي</th>
             </tr>
           </thead>
           <tbody>
-            ${bodyRows}
+            ${lineRows}
           </tbody>
-          <tfoot>
+          <tfoot class="loading-totals">
             <tr class="row-total">
               <td colspan="3">الإجمالي قبل الخصم</td>
               <td colspan="2" class="num">${esc(formatMoney(grossTotal))}</td>
             </tr>
             <tr class="row-total">
-              <td colspan="3">إجمالي الخصومات</td>
-              <td colspan="2" class="num">${esc(formatMoney(discountTotal))}</td>
+              <td colspan="3">الخصم</td>
+              <td colspan="2" class="num">${esc(discountAmount > 0 ? `- ${formatMoney(discountAmount)}` : formatMoney(0))}</td>
             </tr>
             <tr class="row-total">
               <td colspan="3">الصافي المستحق</td>
@@ -128,24 +209,60 @@ export function buildLoadingSheetHtml(input: LoadingSheetInput): string {
         </table>
       </div>
     </section>
+    ${order.notes ? `<div class="loading-note"><strong>ملاحظات:</strong> ${esc(order.notes)}</div>` : ''}
     <div class="pdf-signatures">
-      <span>تسليم المخزن: ................................</span>
-      <span>استلام المندوب: ................................</span>
-      <span>الإجمالي: ................................</span>
+      <span>تسليم المخزن: ......................</span>
+      <span>استلام المندوب: ......................</span>
+      <span>توقيع العميل: ......................</span>
     </div>`
 
-  return buildUnifiedReportTemplate({
-    companyName: input.companyName,
-    docBadge: 'إذن تحميل السيارة',
-    entityTitle: `المندوب: ${input.repName || '-'}`,
-    entitySubtitle: `عدد الطلبات: ${orders.length} — عدد الأصناف: ${itemCount}`,
-    meta: [{ label: 'تاريخ التحميل', value: input.date }],
+  const pageHtml = buildUnifiedReportTemplate({
+    companyName,
+    docBadge: `إذن تحميل — فاتورة #${sequenceNo} من ${totalCount}`,
+    entityTitle: `<span class="loading-seq-badge">#${esc(formatNumber(sequenceNo))}</span>${esc(platformName(order.sourceApp))} — ${esc(order.externalOrderId)}`,
+    entitySubtitle: `المندوب: ${repLabel} — الدفع: ${paymentLabel}`,
+    meta: [
+      { label: 'تاريخ الفاتورة', value: order.orderDate || sheetDate },
+      { label: 'تاريخ التحميل', value: sheetDate },
+      { label: 'الترتيب', value: `#${sequenceNo}` },
+    ],
     bodyHtml,
-    footerStamp: 'إذن تحميل السيارة صادر من النظام',
+    footerStamp: `إذن تحميل — صفحة ${sequenceNo} من ${totalCount}`,
     dir,
   })
+
+  // Note: buildUnifiedReportTemplate escapes entityTitle; replace the escaped badge span cleanly.
+  const escapedBadge = `&lt;span class=&quot;loading-seq-badge&quot;&gt;#${esc(formatNumber(sequenceNo))}&lt;/span&gt;`
+  const renderedBadge = `<span class="loading-seq-badge">#${esc(formatNumber(sequenceNo))}</span>`
+  return `<div class="pdf-print-page loading-invoice-page">${pageHtml.replace(escapedBadge, renderedBadge)}</div>`
+}
+
+export function buildLoadingSheetHtml(input: LoadingSheetInput): string {
+  const dir = input.dir ?? 'rtl'
+  const orders = input.orders || []
+
+  if (orders.length === 0) {
+    const emptyBody = `<style>${SHEET_CSS}</style><section class="pdf-section"><div class="pdf-empty">لا توجد طلبات محمّلة</div></section>`
+    return buildUnifiedReportTemplate({
+      companyName: input.companyName,
+      docBadge: 'إذن التحميل',
+      entityTitle: `المندوب: ${input.repName || '-'}`,
+      meta: [{ label: 'تاريخ التحميل', value: input.date }],
+      bodyHtml: emptyBody,
+      footerStamp: 'إذن التحميل صادر من النظام',
+      dir,
+    })
+  }
+
+  const pagesHtml = orders
+    .map((order, index) =>
+      buildSingleInvoicePage(order, index, orders.length, input.companyName, input.date, input.repName, dir)
+    )
+    .join('\n')
+
+  return `<style>${SHEET_CSS}</style>${pagesHtml}`
 }
 
 export async function printLoadingSheet(input: LoadingSheetInput, paperSize?: PaperSize): Promise<boolean> {
-  return printHtml(buildLoadingSheetHtml(input), 'إذن تحميل السيارة', input.dir ?? 'rtl', paperSize)
+  return printHtml(buildLoadingSheetHtml(input), 'إذن التحميل', input.dir ?? 'rtl', paperSize)
 }
