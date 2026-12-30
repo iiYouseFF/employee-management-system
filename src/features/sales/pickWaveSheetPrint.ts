@@ -48,7 +48,6 @@ const SHEET_CSS = `
 export function buildPickWaveSheetHtml(input: PickWaveSheetInput): string {
   const dir = input.dir ?? 'rtl'
   const lines = input.lines || []
-  const totalLines = lines.length
   const totalQty = lines.reduce((sum, line) => sum + (Number(line.qty) || 0), 0)
   const prepRef = input.waveNo && input.waveNo !== '-' ? formatPrepRef(input.waveNo) : '-'
   const aggregated = new Map<string, { productName: string; unitLabel: string; qty: number }>()
@@ -59,20 +58,8 @@ export function buildPickWaveSheetHtml(input: PickWaveSheetInput): string {
     aggregated.set(key, current)
   }
 
-  const detailRows = lines.length
-    ? lines
-        .map((line, index) => `
-          <tr>
-            <td class="num">${esc(formatNumber(index + 1))}</td>
-            <td>${esc(line.productName)}</td>
-            <td dir="ltr">${esc(line.externalOrderId)}</td>
-            <td>${esc(line.customerName)}</td>
-            <td class="num">${esc(formatNumber(line.qty))} ${esc(line.unitLabel)}</td>
-          </tr>`)
-        .join('')
-    : `<tr><td colspan="5" class="pdf-empty">لا توجد أصناف في إذن التحضير</td></tr>`
-
-  const summaryRows = Array.from(aggregated.values())
+  const summaryItems = Array.from(aggregated.values())
+  const summaryRows = summaryItems
     .map((item) => `
       <tr>
         <td>${esc(item.productName)}</td>
@@ -94,27 +81,10 @@ export function buildPickWaveSheetHtml(input: PickWaveSheetInput): string {
               <th style="width:18%">تأكيد التحضير</th>
             </tr>
           </thead>
-          <tbody>${summaryRows || '<tr><td colspan="3" class="pdf-empty">—</td></tr>'}</tbody>
-        </table>
-      </div>
-    </section>
-    <section class="pdf-section">
-      <h3 class="pdf-section-title">تفاصيل الطلبات</h3>
-      <div class="pdf-table-wrap">
-        <table class="pdf-table prep-table">
-          <thead>
-            <tr>
-              <th style="width:6%">#</th>
-              <th style="width:30%">الصنف</th>
-              <th style="width:20%">رقم الطلب</th>
-              <th style="width:22%">العميل</th>
-              <th style="width:22%" class="num">الكمية</th>
-            </tr>
-          </thead>
-          <tbody>${detailRows}</tbody>
+          <tbody>${summaryRows || '<tr><td colspan="3" class="pdf-empty">لا توجد أصناف في إذن التحضير</td></tr>'}</tbody>
           <tfoot>
             <tr class="row-total">
-              <td colspan="5">عدد البنود: ${esc(formatNumber(totalLines))} — إجمالي الوحدات: ${esc(formatNumber(totalQty))}</td>
+              <td colspan="3">عدد الأصناف: ${esc(formatNumber(summaryItems.length))} — إجمالي الوحدات: ${esc(formatNumber(totalQty))}</td>
             </tr>
           </tfoot>
         </table>
