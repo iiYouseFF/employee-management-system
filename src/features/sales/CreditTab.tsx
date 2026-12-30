@@ -540,8 +540,9 @@ export default function CreditTab({
   const invoices = useMemo(() => {
     const list = rawInvoices as any[]
     return list.filter((inv) =>
-      inInvoiceScope(inv.source_app, sourceFilter ? 'platform' : 'regular')
-      && platformMatches(inv.source_app, platformFilter)
+      sourceFilter === 'platform'
+        ? platformMatches(inv.source_app, platformFilter)
+        : inInvoiceScope(inv.source_app, 'regular')
     )
   }, [rawInvoices, sourceFilter, platformFilter])
   const { data: allInvoices = [] } = useCreditInvoices()
