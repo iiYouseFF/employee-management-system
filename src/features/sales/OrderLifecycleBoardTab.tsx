@@ -38,11 +38,17 @@ import DeliveryOutcomeModal from '@/features/sales/DeliveryOutcomeModal'
 import MarketplaceOrderDetailsModal, {
   type MarketplaceOrderCustomerInfo,
 } from '@/features/sales/MarketplaceOrderDetailsModal'
-import { printLoadingSheet, type LoadingSheetOrder } from '@/features/sales/loadingSheetPrint'
+import { printLoadingSheet, printSplitLoadingSheets, type LoadingSheetOrder } from '@/features/sales/loadingSheetPrint'
 import { printPickWaveSheet, type PickWaveSheetLine } from '@/features/sales/pickWaveSheetPrint'
 import { printReturnSettlement } from '@/features/sales/returnSettlementPrint'
-import { printSafeHandover } from '@/features/sales/safeHandoverPrint'
+import { printAllCustodyReport, printSafeHandover } from '@/features/sales/safeHandoverPrint'
 import { platformLabel, platformMatches, type PlatformFilter } from '@/features/sales/platforms'
+import { HIGH_CUSTODY_THRESHOLD } from '@/shared/lib/stockThresholds'
+import {
+  resolveDeliveryReps,
+  usePlatformDeliveryRepSettings,
+  usePlatformSalesSettings,
+} from '@/features/sales/usePlatformSettings'
 
 const ALL_STAGES: OrderStageWithCancelled[] = [...ORDER_STAGES, CANCELLED_STAGE]
 
@@ -97,6 +103,13 @@ function PhoneIcon() {
   )
 }
 
+interface LoadingRepGroup {
+  key: string
+  repId: string | null
+  label: string
+  rows: MarketplaceOrder[]
+}
+
 function sortByLoadingSequence(a: MarketplaceOrder, b: MarketplaceOrder): number {
   const seqA = typeof a.loading_sequence === 'number' && a.loading_sequence > 0 ? a.loading_sequence : Number.MAX_SAFE_INTEGER
   const seqB = typeof b.loading_sequence === 'number' && b.loading_sequence > 0 ? b.loading_sequence : Number.MAX_SAFE_INTEGER
@@ -105,6 +118,34 @@ function sortByLoadingSequence(a: MarketplaceOrder, b: MarketplaceOrder): number
   const timeB = b.assigned_at || b.created_at || ''
   if (timeA !== timeB) return timeA.localeCompare(timeB)
   return a.id.localeCompare(b.id)
+}
+
+/** Splits loading orders into one group per delivery rep (car), in a stable rep order. */
+function groupOrdersByRep(
+  rows: MarketplaceOrder[],
+  reps: { id: string }[],
+  repName: (id: string | null) => string
+): LoadingRepGroup[] {
+  const byKey = new Map<string, MarketplaceOrder[]>()
+  for (const row of rows) {
+    const key = row.rep_id || ''
+    byKey.set(key, [...(byKey.get(key) || []), row])
+  }
+  const repRank = new Map(reps.map((rep, idx) => [rep.id, idx]))
+  const keys = [...byKey.keys()].sort((a, b) => {
+    if (a === '') return 1
+    if (b === '') return -1
+    const rankA = repRank.get(a) ?? Number.MAX_SAFE_INTEGER
+    const rankB = repRank.get(b) ?? Number.MAX_SAFE_INTEGER
+    if (rankA !== rankB) return rankA - rankB
+    return repName(a).localeCompare(repName(b), 'ar')
+  })
+  return keys.map((key) => ({
+    key,
+    repId: key || null,
+    label: key ? repName(key) : 'بدون مندوب',
+    rows: byKey.get(key) || [],
+  }))
 }
 
 export default function OrderLifecycleBoardTab({
@@ -128,6 +169,8 @@ export default function OrderLifecycleBoardTab({
   const { data: customers = [] } = useCustomers()
   const { data: settings } = useSettings()
   const { data: custodyBalances = [] } = useRepCustodyBalances()
+  const { data: platformSettings } = usePlatformSalesSettings()
+  const { data: deliveryRepSettings = [] } = usePlatformDeliveryRepSettings()
 
   const confirmOrders = useConfirmMarketplaceOrders()
   const cancelOrder = useCancelMarketplaceOrder()
@@ -154,6 +197,7 @@ export default function OrderLifecycleBoardTab({
   const [editingPhoneOrderId, setEditingPhoneOrderId] = useState<string | null>(null)
   const [editingPhoneDraft, setEditingPhoneDraft] = useState('')
   const [loadingOrderOverride, setLoadingOrderOverride] = useState<string[] | null>(null)
+  const [splitLoadingByRep, setSplitLoadingByRep] = useState(true)
   const [draggedOrderId, setDraggedOrderId] = useState<string | null>(null)
   const [dragOverOrderId, setDragOverOrderId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -176,6 +220,38 @@ export default function OrderLifecycleBoardTab({
 
   const employeeId = actorEmployeeId || undefined
   const companyName = settings?.title || 'المؤسسة المصرية لتوزيع المواد الغذائية'
+  const globalCustodyThreshold = Number(settings?.high_custody_threshold ?? HIGH_CUSTODY_THRESHOLD)
+
+  const deliveryRepSettingById = useMemo(() => {
+    const map = new Map<string, (typeof deliveryRepSettings)[number]>()
+    for (const row of deliveryRepSettings) map.set(row.rep_id, row)
+    return map
+  }, [deliveryRepSettings])
+
+  const effectiveCustodyLimitForRep = (repId: string): number => {
+    const custom = deliveryRepSettingById.get(repId)?.custody_limit
+    return custom !== null && custom !== undefined ? custom : globalCustodyThreshold
+  }
+
+  const getDriverOptionsForOrder = (order?: MarketplaceOrder) =>
+    resolveDeliveryReps(reps, deliveryRepSettings, {
+      platformFilter: order?.source_app === 'cartona' || order?.source_app === 'maxab'
+        ? order.source_app
+        : platformFilter,
+      includeRepIds: order?.rep_id ? [order.rep_id] : [],
+      globalCustodyThreshold,
+    })
+
+  const handoverRepOptions = useMemo(() => {
+    const activeRepIds = orders
+      .filter((order) => order.stage === 'in_custody' && order.rep_id)
+      .map((order) => order.rep_id as string)
+    return resolveDeliveryReps(reps, deliveryRepSettings, {
+      platformFilter: 'all',
+      includeRepIds: handoverRepId ? [...activeRepIds, handoverRepId] : activeRepIds,
+      globalCustodyThreshold,
+    })
+  }, [reps, deliveryRepSettings, orders, handoverRepId, globalCustodyThreshold])
 
   const productById = useMemo(() => {
     const map = new Map<string, (typeof products)[number]>()
@@ -306,7 +382,6 @@ export default function OrderLifecycleBoardTab({
   const toggle = (id: string) => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
-  const selectAllCurrent = () => setSelected(stageRows.map((row) => row.id))
   const clearSelection = () => setSelected([])
   const changeStage = (stage: OrderStageWithCancelled) => {
     setActiveStage(stage)
@@ -323,6 +398,36 @@ export default function OrderLifecycleBoardTab({
   const rowsClickable = activeStage === 'confirming' || activeStage === 'loading'
   const isLoadingTab = activeStage === 'loading'
   const isConfirmingTab = activeStage === 'confirming'
+  const splitActive = isLoadingTab && splitLoadingByRep
+
+  const loadingGroups = useMemo(
+    () => (splitActive ? groupOrdersByRep(stageRows, reps, repName) : []),
+    [splitActive, stageRows, reps, repName]
+  )
+
+  const loadingSections = useMemo(
+    () => (splitActive && loadingGroups.length > 0
+      ? loadingGroups.map((group) => ({ key: group.key, label: group.label, rows: group.rows }))
+      : [{ key: '__all__', label: '', rows: stageRows }]),
+    [splitActive, loadingGroups, stageRows]
+  )
+
+  // Number each visible section 1..N independently (one sequence per car when split).
+  const loadingDisplaySequenceById = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const section of loadingSections) {
+      section.rows.forEach((row, idx) => map.set(row.id, idx + 1))
+    }
+    return map
+  }, [loadingSections])
+
+  const toggleGroup = (rows: MarketplaceOrder[]) => {
+    const ids = rows.map((row) => row.id)
+    const allSelected = ids.length > 0 && ids.every((id) => selectedSet.has(id))
+    setSelected((prev) => allSelected
+      ? prev.filter((id) => !ids.includes(id))
+      : [...new Set([...prev, ...ids])])
+  }
 
   const openDetails = (order: MarketplaceOrder) => {
     if (!rowsClickable) return
@@ -352,32 +457,44 @@ export default function OrderLifecycleBoardTab({
     })
   }
 
-  const reorderByMove = (sourceId: string, targetId: string) => {
+  // Reordering stays inside the active rep (car) group so each car keeps its own
+  // sequence, while every other loading order (including filtered-out rows) keeps
+  // its exact slot in the persisted global sequence.
+  const persistGroupOrder = (nextGroupIds: string[]) => {
+    const nextSet = new Set(nextGroupIds)
+    const nextOrder = nextGroupIds.slice()
+    const fullIds = allLoadingOrdersSorted.map((order) =>
+      nextSet.has(order.id) ? (nextOrder.shift() as string) : order.id
+    )
+    persistLoadingOrder(fullIds)
+  }
+
+  const reorderByMove = (sourceId: string, targetId: string, groupRows: MarketplaceOrder[]) => {
     if (sourceId === targetId) return
-    const ids = stageRows.map((row) => row.id)
+    const ids = groupRows.map((row) => row.id)
     const fromIndex = ids.indexOf(sourceId)
     const toIndex = ids.indexOf(targetId)
     if (fromIndex < 0 || toIndex < 0) return
     const next = ids.slice()
     const [moved] = next.splice(fromIndex, 1)
     next.splice(toIndex, 0, moved)
-    persistLoadingOrder(next)
+    persistGroupOrder(next)
   }
 
-  const moveLoadingRowByOffset = (orderId: string, delta: -1 | 1) => {
-    const ids = stageRows.map((row) => row.id)
+  const moveLoadingRowByOffset = (orderId: string, delta: -1 | 1, groupRows: MarketplaceOrder[]) => {
+    const ids = groupRows.map((row) => row.id)
     const fromIndex = ids.indexOf(orderId)
     const toIndex = fromIndex + delta
     if (fromIndex < 0 || toIndex < 0 || toIndex >= ids.length) return
     const next = ids.slice()
     const [moved] = next.splice(fromIndex, 1)
     next.splice(toIndex, 0, moved)
-    persistLoadingOrder(next)
+    persistGroupOrder(next)
   }
 
   const buildLoadingSheetOrders = (rows: MarketplaceOrder[]): LoadingSheetOrder[] =>
     rows.map((order, index) => ({
-      sequenceNo: loadingSequenceById.get(order.id) ?? index + 1,
+      sequenceNo: loadingDisplaySequenceById.get(order.id) ?? index + 1,
       sourceApp: order.source_app,
       externalOrderId: order.external_order_id,
       orderDate: formatDate(order.order_date),
@@ -420,8 +537,8 @@ export default function OrderLifecycleBoardTab({
   const runPrintLoading = async (overrideRows?: MarketplaceOrder[]) => {
     const baseRows = overrideRows ?? actionRows
     const rows = baseRows.slice().sort((a, b) => {
-      const seqA = loadingSequenceById.get(a.id) ?? Number.MAX_SAFE_INTEGER
-      const seqB = loadingSequenceById.get(b.id) ?? Number.MAX_SAFE_INTEGER
+      const seqA = loadingDisplaySequenceById.get(a.id) ?? Number.MAX_SAFE_INTEGER
+      const seqB = loadingDisplaySequenceById.get(b.id) ?? Number.MAX_SAFE_INTEGER
       if (seqA !== seqB) return seqA - seqB
       return sortByLoadingSequence(a, b)
     })
@@ -429,17 +546,39 @@ export default function OrderLifecycleBoardTab({
       showToast('لا توجد طلبات لطباعة إذن التحميل')
       return
     }
-    const distinctReps = new Set(rows.map((row) => row.rep_id))
-    const sheetRep = distinctReps.size === 1 ? repName(rows[0].rep_id) : 'أكثر من مندوب'
     try {
-      const printed = await printLoadingSheet({
-        companyName,
-        date: new Date().toLocaleDateString('ar-EG'),
-        repName: sheetRep,
-        orders: buildLoadingSheetOrders(rows),
-        dir: sheetDir(),
-      })
-      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+      const date = new Date().toLocaleDateString('ar-EG')
+      const dir = sheetDir()
+      if (splitActive) {
+        // One independent loading-permit batch per delivery rep (car), numbered 1..N per car.
+        const groups = groupOrdersByRep(rows, reps, repName)
+        const printed = await printSplitLoadingSheets(
+          groups.map((group) => ({
+            companyName,
+            date,
+            repName: group.label,
+            orders: buildLoadingSheetOrders(
+              group.rows.slice().sort((a, b) =>
+                (loadingDisplaySequenceById.get(a.id) ?? Number.MAX_SAFE_INTEGER)
+                - (loadingDisplaySequenceById.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+              )
+            ).map((sheetOrder, idx) => ({ ...sheetOrder, sequenceNo: idx + 1 })),
+            dir,
+          }))
+        )
+        if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+      } else {
+        const distinctReps = new Set(rows.map((row) => row.rep_id))
+        const sheetRep = distinctReps.size === 1 ? repName(rows[0].rep_id) : 'أكثر من مندوب'
+        const printed = await printLoadingSheet({
+          companyName,
+          date,
+          repName: sheetRep,
+          orders: buildLoadingSheetOrders(rows).map((sheetOrder, idx) => ({ ...sheetOrder, sequenceNo: idx + 1 })),
+          dir,
+        })
+        if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+      }
     } catch (e) {
       handlePrintError(e)
     }
@@ -524,11 +663,45 @@ export default function OrderLifecycleBoardTab({
     }
   }
 
+  const runPrintAllCustody = async () => {
+    if (stageRows.length === 0) {
+      showToast('لا توجد طلبات في العهدة للطباعة')
+      return
+    }
+    try {
+      const printed = await printAllCustodyReport({
+        companyName,
+        date: new Date().toLocaleDateString('ar-EG'),
+        orders: stageRows.map((row) => ({
+          repId: row.rep_id,
+          repName: row.rep_id ? repName(row.rep_id) : 'بدون مندوب',
+          sourceApp: row.source_app,
+          externalOrderId: row.external_order_id,
+          customerName: customerName(row.customer_id),
+          driverCash: Number(row.driver_cash_amount) || 0,
+          appSettled: Number(row.app_settled_amount) || 0,
+          credit: Number(row.credit_amount) || 0,
+          handedOver: Boolean(row.cash_handover_id),
+        })),
+        dir: sheetDir(),
+      })
+      if (!printed) showToast('يرجى السماح بالنوافذ المنبثقة للطباعة')
+    } catch (e) {
+      handlePrintError(e)
+    }
+  }
+
   const runConfirm = () => {
     const rows = actionRows
     if (rows.length === 0) {
       showToast('لا توجد طلبات لتأكيدها')
       return
+    }
+    if (platformSettings?.require_call_before_confirm) {
+      const uncalled = rows.filter((row) => row.call_status !== 'answered')
+      if (uncalled.length > 0 && !confirm(`يوجد ${uncalled.length} طلب لم تُسجّل له مكالمة «تم الرد». متابعة التأكيد على أي حال؟`)) {
+        return
+      }
     }
     confirmOrders.mutate(
       { orderIds: rows.map((row) => row.id), employeeId },
@@ -653,20 +826,29 @@ export default function OrderLifecycleBoardTab({
     )
   }
 
-  const runStartDelivery = () => {
-    const rows = actionRows
+  const runStartDelivery = (overrideRows?: MarketplaceOrder[], stayOnLoading = false) => {
+    const rows = overrideRows ?? actionRows
     if (rows.length === 0) {
       showToast('لا توجد طلبات لبدء تسليمها')
       return
     }
-    if (selectedRows.length === 0 && !confirm(`بدء تسليم ${rows.length} طلب وخصم كمياتها من المخزون؟`)) return
+    if (platformSettings?.require_driver_before_delivery) {
+      const missingDriver = rows.filter((row) => !row.rep_id)
+      if (missingDriver.length > 0) {
+        showToast(`لا يمكن بدء التسليم: يوجد ${missingDriver.length} طلب بدون مندوب/سائق معيّن`)
+        return
+      }
+    }
+    if ((overrideRows || selectedRows.length === 0)
+      && !confirm(`بدء تسليم ${rows.length} طلب وخصم كمياتها من المخزون؟`)) return
+    const startedIds = new Set(rows.map((row) => row.id))
     startDelivery.mutate(
-      { orderIds: rows.map((row) => row.id), employeeId },
+      { orderIds: [...startedIds], employeeId },
       {
         onSuccess: (count) => {
           showToast(`بدأ تسليم ${count} طلب — تم خصم الكميات من المخزون`)
-          clearSelection()
-          changeStage('delivery')
+          setSelected((prev) => prev.filter((id) => !startedIds.has(id)))
+          if (!stayOnLoading) changeStage('delivery')
         },
         onError: (e) => showToast((e as Error).message),
       }
@@ -879,6 +1061,9 @@ export default function OrderLifecycleBoardTab({
           disabled={confirmOrders.isPending}
           onClick={(e) => {
             e.stopPropagation()
+            if (platformSettings?.require_call_before_confirm && order.call_status !== 'answered') {
+              if (!confirm(`الطلب ${order.external_order_id} لم تُسجّل له مكالمة «تم الرد». متابعة التأكيد؟`)) return
+            }
             confirmOrders.mutate(
               { orderIds: [order.id], employeeId },
               { onSuccess: () => showToast(`تم تأكيد الطلب ${order.external_order_id}`), onError: (err) => showToast((err as Error).message) }
@@ -999,11 +1184,12 @@ export default function OrderLifecycleBoardTab({
       : <span className="text-[11px] font-semibold text-slate-400">—</span>
   }
 
-  const dragRowProps = (order: MarketplaceOrder) => {
-    if (!isLoadingTab) return {}
+  const dragRowProps = (order: MarketplaceOrder, groupRows: MarketplaceOrder[]) => {
+    if (!isLoadingTab || reorderLoading.isPending) return {}
     return {
       onDragOver: (e: React.DragEvent) => {
         if (!draggedOrderId || draggedOrderId === order.id) return
+        if (!groupRows.some((row) => row.id === draggedOrderId)) return
         e.preventDefault()
         e.dataTransfer.dropEffect = 'move'
         if (dragOverOrderId !== order.id) setDragOverOrderId(order.id)
@@ -1018,20 +1204,24 @@ export default function OrderLifecycleBoardTab({
         setDraggedOrderId(null)
         setDragOverOrderId(null)
         if (sourceId && sourceId !== order.id) {
-          reorderByMove(sourceId, order.id)
+          reorderByMove(sourceId, order.id, groupRows)
         }
       },
     }
   }
 
-  const renderDragHandle = (order: MarketplaceOrder, index: number) => (
+  const renderDragHandle = (order: MarketplaceOrder, index: number, groupRows: MarketplaceOrder[]) => (
     <div
       className="inline-flex items-center gap-1"
       onClick={(e) => e.stopPropagation()}
     >
       <span
-        draggable
+        draggable={!reorderLoading.isPending}
         onDragStart={(e) => {
+          if (reorderLoading.isPending) {
+            e.preventDefault()
+            return
+          }
           justDraggedRef.current = true
           setDraggedOrderId(order.id)
           e.dataTransfer.effectAllowed = 'move'
@@ -1060,7 +1250,7 @@ export default function OrderLifecycleBoardTab({
           disabled={index === 0 || reorderLoading.isPending}
           onClick={(e) => {
             e.stopPropagation()
-            moveLoadingRowByOffset(order.id, -1)
+            moveLoadingRowByOffset(order.id, -1, groupRows)
           }}
           className="flex h-3.5 w-4 items-center justify-center rounded bg-slate-100 text-[9px] font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-30"
           title="تحريك لأعلى"
@@ -1070,10 +1260,10 @@ export default function OrderLifecycleBoardTab({
         </button>
         <button
           type="button"
-          disabled={index === stageRows.length - 1 || reorderLoading.isPending}
+          disabled={index === groupRows.length - 1 || reorderLoading.isPending}
           onClick={(e) => {
             e.stopPropagation()
-            moveLoadingRowByOffset(order.id, 1)
+            moveLoadingRowByOffset(order.id, 1, groupRows)
           }}
           className="flex h-3.5 w-4 items-center justify-center rounded bg-slate-100 text-[9px] font-bold text-slate-600 hover:bg-slate-200 disabled:opacity-30"
           title="تحريك لأسفل"
@@ -1085,31 +1275,69 @@ export default function OrderLifecycleBoardTab({
     </div>
   )
 
-  const renderDriverSelector = (order: MarketplaceOrder) => (
-    <select
-      value={order.rep_id || ''}
-      onChange={(e) => {
-        const nextRep = e.target.value || null
-        assignOrderDriver.mutate(
-          { orderId: order.id, repId: nextRep },
-          {
-            onSuccess: () => showToast('تم تحديث المندوب / السائق'),
-            onError: (err) => showToast((err as Error).message),
-          }
-        )
-      }}
-      onClick={(e) => e.stopPropagation()}
-      className="h-7 max-w-[130px] rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-bold text-slate-700"
-      aria-label={`المندوب / السائق للطلب ${order.external_order_id}`}
-    >
-      <option value="">بدون مندوب</option>
-      {reps.map((rep) => (
-        <option key={rep.id} value={rep.id}>{rep.name}</option>
-      ))}
-    </select>
-  )
+  const renderDriverSelector = (order: MarketplaceOrder) => {
+    const driverOptions = getDriverOptionsForOrder(order)
+    return (
+      <select
+        value={order.rep_id || ''}
+        onChange={(e) => {
+          const nextRep = e.target.value || null
+          assignOrderDriver.mutate(
+            { orderId: order.id, repId: nextRep },
+            {
+              onSuccess: () => showToast('تم تحديث مندوب التوصيل'),
+              onError: (err) => showToast((err as Error).message),
+            }
+          )
+        }}
+        onClick={(e) => e.stopPropagation()}
+        className="h-7 max-w-[140px] rounded-lg border border-slate-200 bg-white px-1.5 text-[11px] font-bold text-slate-700"
+        aria-label={`مندوب التوصيل للطلب ${order.external_order_id}`}
+      >
+        <option value="">بدون مندوب</option>
+        {driverOptions.map((rep) => (
+          <option key={rep.id} value={rep.id}>
+            {rep.setting.vehicle_plate ? `${rep.name} (${rep.setting.vehicle_plate})` : rep.name}
+          </option>
+        ))}
+      </select>
+    )
+  }
 
   const detailOrder = detailOrderId ? ordersById.get(detailOrderId) || null : null
+
+  const renderGroupHeader = (section: { key: string; label: string; rows: MarketplaceOrder[] }) => {
+    if (!splitActive || !section.label) return null
+    const total = section.rows.reduce((sum, row) => sum + orderDisplayTotal(row), 0)
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-[10px] font-bold text-sky-700">مندوب التوصيل</span>
+          <span className="font-extrabold text-slate-900">{section.label}</span>
+          <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-sky-800">{formatNumber(section.rows.length)} طلب</span>
+          <span className="num font-extrabold text-slate-900" dir="ltr">{formatMoney(total, { withCurrency: false })}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            className="app-btn app-btn-secondary app-btn-sm"
+            onClick={() => void runPrintLoading(section.rows)}
+          >
+            إذن التحميل ({section.rows.length})
+          </button>
+          <button
+            type="button"
+            className="app-btn app-btn-primary app-btn-sm"
+            onClick={() => runStartDelivery(section.rows, true)}
+            disabled={startDelivery.isPending || !section.rows.some((row) => row.rep_id)}
+            title={section.rows.some((row) => row.rep_id) ? undefined : 'عيّن مندوب التوصيل أولاً'}
+          >
+            بدء التسليم ({section.rows.length})
+          </button>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className={embedded ? 'space-y-5' : 'app-page space-y-5'}>
@@ -1150,7 +1378,7 @@ export default function OrderLifecycleBoardTab({
       <div className="app-card p-3 sm:p-4 space-y-3">
         <p className="text-xs font-semibold text-slate-500">
           {ORDER_STAGE_HINTS[activeStage]}
-          {isLoadingTab && ' اسحب أي فاتورة من المقبض (⋮⋮) أو استخدم الأسهم لإعادة الترتيب — يُطبع كل إذن تحميل في صفحة منفصلة بنفس الترتيب.'}
+          {isLoadingTab && ' اسحب أي فاتورة من المقبض (⋮⋮) أو استخدم الأسهم لترتيب الطلبات داخل كل مندوب توصيل (سيارة) — يُطبع لكل سيارة إذن تحميل منفصل بترتيبها الخاص.'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <select
@@ -1243,6 +1471,15 @@ export default function OrderLifecycleBoardTab({
             <>
               <button
                 type="button"
+                className={`app-btn app-btn-sm ${splitLoadingByRep ? 'app-btn-primary' : 'app-btn-secondary'}`}
+                onClick={() => setSplitLoadingByRep((prev) => !prev)}
+                aria-pressed={splitLoadingByRep}
+                title="تقسيم الطلبات وعرضها وطباعتها بشكل منفصل لكل مندوب توصيل (سيارة)"
+              >
+                {splitLoadingByRep ? 'مقسّم حسب مندوب التوصيل ✓' : 'تقسيم حسب مندوب التوصيل'}
+              </button>
+              <button
+                type="button"
                 className="app-btn app-btn-secondary app-btn-sm"
                 onClick={() => void runPrintLoading()}
                 disabled={stageRows.length === 0}
@@ -1252,7 +1489,7 @@ export default function OrderLifecycleBoardTab({
               <button
                 type="button"
                 className="app-btn app-btn-primary app-btn-sm"
-                onClick={runStartDelivery}
+                onClick={() => runStartDelivery()}
                 disabled={startDelivery.isPending || stageRows.length === 0}
               >
                 {startDelivery.isPending ? 'جاري البدء...' : `بدء التسليم (${actionRows.length})`}
@@ -1296,7 +1533,7 @@ export default function OrderLifecycleBoardTab({
                 aria-label="المندوب المسلم للنقدية"
               >
                 <option value="">اختر المندوب</option>
-                {reps.map((rep) => (
+                {handoverRepOptions.map((rep) => (
                   <option key={rep.id} value={rep.id}>{rep.name}</option>
                 ))}
               </select>
@@ -1307,6 +1544,14 @@ export default function OrderLifecycleBoardTab({
                 disabled={busy || createHandover.isPending || stageRows.length === 0}
               >
                 {busy || createHandover.isPending ? 'جاري التسليم...' : 'تسليم النقدية للخزنة'}
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-secondary app-btn-sm"
+                onClick={() => { void runPrintAllCustody() }}
+                disabled={stageRows.length === 0}
+              >
+                طباعة كل العهدة ({stageRows.length})
               </button>
               <button
                 type="button"
@@ -1333,12 +1578,24 @@ export default function OrderLifecycleBoardTab({
 
       {activeStage === 'in_custody' && custodyBalances.length > 0 && (
         <div className="flex flex-wrap gap-2">
-          {custodyBalances.slice(0, 6).map((row) => (
-            <span key={row.rep_id} className="inline-flex items-center gap-2 rounded-xl border border-violet-200 bg-violet-50 px-3 py-1.5 text-[11px] font-bold text-violet-800">
-              <span>عهدة {repName(row.rep_id)}</span>
-              <span className="num font-extrabold">{formatMoney(row.balance)}</span>
-            </span>
-          ))}
+          {custodyBalances.slice(0, 6).map((row) => {
+            const limit = effectiveCustodyLimitForRep(row.rep_id)
+            const overLimit = limit > 0 && row.balance > limit
+            return (
+              <span
+                key={row.rep_id}
+                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-[11px] font-bold ${
+                  overLimit
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-violet-200 bg-violet-50 text-violet-800'
+                }`}
+              >
+                <span>عهدة {repName(row.rep_id)}</span>
+                <span className="num font-extrabold">{formatMoney(row.balance)}</span>
+                {overLimit && <span className="text-[10px]">(تجاوز {formatMoney(limit)})</span>}
+              </span>
+            )
+          })}
         </div>
       )}
 
@@ -1384,268 +1641,282 @@ export default function OrderLifecycleBoardTab({
         hasData={stageRows.length > 0}
         empty={`لا توجد طلبات في مرحلة ${ORDER_STAGE_LABELS[activeStage]}.`}
         table={(
-          <div className="overflow-x-auto rounded-2xl border border-border shadow-sm">
-            <table className="app-table">
-              <thead>
-                <tr>
-                  {actionable && (
-                    <th className="w-10 text-center">
-                      <input
-                        type="checkbox"
-                        checked={stageRows.length > 0 && stageRows.every((row) => isSelected(row.id))}
-                        onChange={() => (stageRows.every((row) => isSelected(row.id)) ? clearSelection() : selectAllCurrent())}
-                        aria-label="تحديد كل طلبات المرحلة"
-                        className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
-                      />
-                    </th>
-                  )}
-                  <th className={`text-center ${isLoadingTab ? 'w-28' : 'w-12'}`}>#</th>
-                  <th className="text-center w-24">المنصة</th>
-                  <th className="text-center w-40">رقم الطلب</th>
-                  <th>العميل</th>
-                  {isLoadingTab && <th className="min-w-[180px] text-start">العنوان</th>}
-                  <th className="text-center w-36">{isLoadingTab ? 'المندوب / السائق' : 'المندوب'}</th>
-                  <th className="text-center w-24">النوع</th>
-                  <th className="text-center w-28">القيمة</th>
-                  <th className="text-center w-28">المرحلة</th>
-                  <th className="text-center w-52">الإجراء</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stageRows.map((order, index) => {
-                  const isDragOver = isLoadingTab && dragOverOrderId === order.id && draggedOrderId !== order.id
-                  const isDragging = isLoadingTab && draggedOrderId === order.id
-                  return (
-                    <tr
-                      key={order.id}
-                      onClick={() => openDetails(order)}
-                      className={`transition-colors ${
-                        rowsClickable ? 'cursor-pointer hover:bg-sky-50/60' : 'hover:bg-slate-50/80'
-                      } ${isDragging ? 'opacity-50' : ''} ${isDragOver ? 'border-t-2 border-t-[#1a4971] bg-sky-50' : ''}`}
-                      {...dragRowProps(order)}
-                    >
-                      {actionable && (
-                        <td className="text-center" onClick={(e) => e.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={isSelected(order.id)}
-                            onChange={() => toggle(order.id)}
-                            onClick={(e) => e.stopPropagation()}
-                            aria-label={`تحديد الطلب ${order.external_order_id}`}
-                            className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
-                          />
-                        </td>
-                      )}
-                      <td className="text-center text-xs text-slate-400 font-mono">
-                        {isLoadingTab ? renderDragHandle(order, index) : index + 1}
-                      </td>
-                      <td className="text-center">
-                        <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                          {platformLabel(order.source_app)}
-                        </span>
-                      </td>
-                      <td className="text-center text-xs font-mono font-bold text-[var(--primary)]" dir="ltr">
-                        {order.external_order_id}
-                      </td>
-                      <td>
-                        <div className="font-semibold text-slate-800 text-sm">{customerName(order.customer_id)}</div>
-                        {isConfirmingTab && renderPhoneControl(order)}
-                      </td>
-                      {isLoadingTab && (
-                        <td className="text-xs font-semibold text-slate-700">
-                          {customerAddress(order.customer_id)}
-                        </td>
-                      )}
-                      <td className="text-center text-xs" onClick={isLoadingTab ? (e) => e.stopPropagation() : undefined}>
-                        {isLoadingTab ? (
-                          renderDriverSelector(order)
-                        ) : (
-                          <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
-                            {repName(order.rep_id)}
-                          </span>
+          <div className="space-y-3">
+            {loadingSections.map((section) => (
+              <div key={section.key} className="space-y-2">
+                {renderGroupHeader(section)}
+                <div className="overflow-x-auto rounded-2xl border border-border shadow-sm">
+                  <table className="app-table">
+                    <thead>
+                      <tr>
+                        {actionable && (
+                          <th className="w-10 text-center">
+                            <input
+                              type="checkbox"
+                              checked={section.rows.length > 0 && section.rows.every((row) => isSelected(row.id))}
+                              onChange={() => toggleGroup(section.rows)}
+                              aria-label={`تحديد كل طلبات ${section.label || 'المرحلة'}`}
+                              className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
+                            />
+                          </th>
                         )}
-                      </td>
-                      <td className="text-center">
-                        <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-                          order.invoice_type === 'cash'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-sky-50 text-sky-700 border-sky-200'
-                        }`}>
-                          {order.invoice_type === 'cash' ? 'نقدي' : 'آجل'}
-                        </span>
-                      </td>
-                      <td className="text-center num text-sm font-extrabold text-slate-900 whitespace-nowrap" dir="ltr">
-                        {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
-                      </td>
-                      <td className="text-center">
-                        <div className="flex flex-col items-center gap-1">
-                          <StageBadge stage={order.stage} />
-                          <span className="text-[10px] text-slate-400 font-mono">{stageDate(order)}</span>
-                          {activeStage === 'preparing' && order.pick_wave_id && (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-600" dir="ltr">
-                              {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="text-center" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex flex-col items-center gap-1">
-                          {actionButton(order)}
-                          {order.stage !== 'posted' && order.stage !== 'cancelled' && (
-                            <select
-                              value={order.call_status || 'pending'}
-                              onChange={(e) => recordCall.mutate(
-                                { orderId: order.id, callStatus: e.target.value as 'pending' | 'answered' | 'no_answer' | 'scheduled', employeeId },
-                                { onError: (err) => showToast((err as Error).message) }
+                        <th className={`text-center ${isLoadingTab ? 'w-28' : 'w-12'}`}>#</th>
+                        <th className="text-center w-24">المنصة</th>
+                        <th className="text-center w-40">رقم الطلب</th>
+                        <th>العميل</th>
+                        {isLoadingTab && <th className="min-w-[180px] text-start">العنوان</th>}
+                        <th className="text-center w-36">{isLoadingTab ? 'مندوب التوصيل' : 'المندوب'}</th>
+                        <th className="text-center w-24">النوع</th>
+                        <th className="text-center w-28">القيمة</th>
+                        <th className="text-center w-28">المرحلة</th>
+                        <th className="text-center w-52">الإجراء</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {section.rows.map((order, index) => {
+                        const isDragOver = isLoadingTab && dragOverOrderId === order.id && draggedOrderId !== order.id
+                        const isDragging = isLoadingTab && draggedOrderId === order.id
+                        return (
+                          <tr
+                            key={order.id}
+                            onClick={() => openDetails(order)}
+                            className={`transition-colors ${
+                              rowsClickable ? 'cursor-pointer hover:bg-sky-50/60' : 'hover:bg-slate-50/80'
+                            } ${isDragging ? 'opacity-50' : ''} ${isDragOver ? 'border-t-2 border-t-[#1a4971] bg-sky-50' : ''}`}
+                            {...dragRowProps(order, section.rows)}
+                          >
+                            {actionable && (
+                              <td className="text-center" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected(order.id)}
+                                  onChange={() => toggle(order.id)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  aria-label={`تحديد الطلب ${order.external_order_id}`}
+                                  className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
+                                />
+                              </td>
+                            )}
+                            <td className="text-center text-xs text-slate-400 font-mono">
+                              {isLoadingTab ? renderDragHandle(order, index, section.rows) : index + 1}
+                            </td>
+                            <td className="text-center">
+                              <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                                {platformLabel(order.source_app)}
+                              </span>
+                            </td>
+                            <td className="text-center text-xs font-mono font-bold text-[var(--primary)]" dir="ltr">
+                              {order.external_order_id}
+                            </td>
+                            <td>
+                              <div className="font-semibold text-slate-800 text-sm">{customerName(order.customer_id)}</div>
+                              {isConfirmingTab && renderPhoneControl(order)}
+                            </td>
+                            {isLoadingTab && (
+                              <td className="text-xs font-semibold text-slate-700">
+                                {customerAddress(order.customer_id)}
+                              </td>
+                            )}
+                            <td className="text-center text-xs" onClick={isLoadingTab ? (e) => e.stopPropagation() : undefined}>
+                              {isLoadingTab ? (
+                                renderDriverSelector(order)
+                              ) : (
+                                <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-slate-700">
+                                  {repName(order.rep_id)}
+                                </span>
                               )}
-                              onClick={(e) => e.stopPropagation()}
-                              className="h-6 rounded-lg border border-slate-200 bg-white px-1 text-[10px] font-bold text-slate-600"
-                              aria-label={`حالة الاتصال للطلب ${order.external_order_id}`}
-                            >
-                              {Object.entries(CALL_STATUS_LABELS).map(([value, label]) => (
-                                <option key={value} value={value}>{label}</option>
-                              ))}
-                            </select>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-              {stageRows.length > 0 && (
-                <tfoot>
-                  <tr className="bg-slate-100/90 font-bold border-t-2 border-slate-200">
-                    <td colSpan={(actionable ? 7 : 6) + (isLoadingTab ? 1 : 0)} className="px-3.5 py-3 text-slate-700 font-extrabold">
-                      إجمالي المرحلة ({stageRows.length} طلب)
-                    </td>
-                    <td className="px-3.5 py-3 text-center text-sm font-extrabold text-slate-900 num" dir="ltr">
-                      {formatMoney(stageRows.reduce((sum, row) => sum + orderDisplayTotal(row), 0), { withCurrency: false })}
-                    </td>
-                    <td colSpan={2} />
-                  </tr>
-                </tfoot>
-              )}
-            </table>
+                            </td>
+                            <td className="text-center">
+                              <span className={`inline-flex rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                                order.invoice_type === 'cash'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-sky-50 text-sky-700 border-sky-200'
+                              }`}>
+                                {order.invoice_type === 'cash' ? 'نقدي' : 'آجل'}
+                              </span>
+                            </td>
+                            <td className="text-center num text-sm font-extrabold text-slate-900 whitespace-nowrap" dir="ltr">
+                              {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
+                            </td>
+                            <td className="text-center">
+                              <div className="flex flex-col items-center gap-1">
+                                <StageBadge stage={order.stage} />
+                                <span className="text-[10px] text-slate-400 font-mono">{stageDate(order)}</span>
+                                {activeStage === 'preparing' && order.pick_wave_id && (
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-600" dir="ltr">
+                                    {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="text-center" onClick={(e) => e.stopPropagation()}>
+                              <div className="flex flex-col items-center gap-1">
+                                {actionButton(order)}
+                                {order.stage !== 'posted' && order.stage !== 'cancelled' && (
+                                  <select
+                                    value={order.call_status || 'pending'}
+                                    onChange={(e) => recordCall.mutate(
+                                      { orderId: order.id, callStatus: e.target.value as 'pending' | 'answered' | 'no_answer' | 'scheduled', employeeId },
+                                      { onError: (err) => showToast((err as Error).message) }
+                                    )}
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="h-6 rounded-lg border border-slate-200 bg-white px-1 text-[10px] font-bold text-slate-600"
+                                    aria-label={`حالة الاتصال للطلب ${order.external_order_id}`}
+                                  >
+                                    {Object.entries(CALL_STATUS_LABELS).map(([value, label]) => (
+                                      <option key={value} value={value}>{label}</option>
+                                    ))}
+                                  </select>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                    {section.rows.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-slate-100/90 font-bold border-t-2 border-slate-200">
+                          <td colSpan={(actionable ? 7 : 6) + (isLoadingTab ? 1 : 0)} className="px-3.5 py-3 text-slate-700 font-extrabold">
+                            {section.label
+                              ? `إجمالي مندوب التوصيل (${section.label}) (${section.rows.length} طلب)`
+                              : `إجمالي المرحلة (${section.rows.length} طلب)`}
+                          </td>
+                          <td className="px-3.5 py-3 text-center text-sm font-extrabold text-slate-900 num" dir="ltr">
+                            {formatMoney(section.rows.reduce((sum, row) => sum + orderDisplayTotal(row), 0), { withCurrency: false })}
+                          </td>
+                          <td colSpan={2} />
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </div>
+            ))}
           </div>
         )}
         cards={(
           <>
-            {actionable && stageRows.length > 0 && (
-              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={stageRows.length > 0 && stageRows.every((row) => isSelected(row.id))}
-                    onChange={() => (stageRows.every((row) => isSelected(row.id)) ? clearSelection() : selectAllCurrent())}
-                    className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
-                  />
-                  تحديد الكل ({stageRows.length})
-                </label>
-                <span className="num font-extrabold text-slate-900" dir="ltr">
-                  {formatMoney(stageRows.reduce((sum, row) => sum + orderDisplayTotal(row), 0), { withCurrency: false })}
-                </span>
-              </div>
-            )}
-            {stageRows.map((order, index) => {
-              const isDragOver = isLoadingTab && dragOverOrderId === order.id && draggedOrderId !== order.id
-              const isDragging = isLoadingTab && draggedOrderId === order.id
-              return (
-                <div
-                  key={order.id}
-                  onClick={() => openDetails(order)}
-                  className={`app-card p-3.5 shadow-sm space-y-2.5 transition-colors ${
-                    rowsClickable ? 'cursor-pointer hover:border-sky-300' : ''
-                  } ${isDragging ? 'opacity-50' : ''} ${isDragOver ? 'border-t-2 border-t-[#1a4971] bg-sky-50' : ''}`}
-                  {...dragRowProps(order)}
-                >
-                  <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2">
-                        {isLoadingTab && renderDragHandle(order, index)}
-                        <span className="block truncate text-sm font-extrabold text-slate-800">{customerName(order.customer_id)}</span>
-                      </div>
-                      {isConfirmingTab && renderPhoneControl(order)}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[11px] font-bold text-[var(--primary)]" dir="ltr">{order.external_order_id}</span>
-                        <StageBadge stage={order.stage} />
-                        <span className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${
-                          order.invoice_type === 'cash'
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-sky-50 text-sky-700 border-sky-200'
-                        }`}>
-                          {order.invoice_type === 'cash' ? 'نقدي' : 'آجل'}
-                        </span>
-                        {activeStage === 'preparing' && order.pick_wave_id && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-600" dir="ltr">
-                            {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
+            {loadingSections.map((section) => (
+              <div key={section.key} className="space-y-2.5">
+                {renderGroupHeader(section)}
+                {actionable && section.rows.length > 0 && (
+                  <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={section.rows.length > 0 && section.rows.every((row) => isSelected(row.id))}
+                        onChange={() => toggleGroup(section.rows)}
+                        className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
+                      />
+                      تحديد الكل ({section.rows.length})
+                    </label>
+                    <span className="num font-extrabold text-slate-900" dir="ltr">
+                      {formatMoney(section.rows.reduce((sum, row) => sum + orderDisplayTotal(row), 0), { withCurrency: false })}
+                    </span>
+                  </div>
+                )}
+                {section.rows.map((order, index) => {
+                  const isDragOver = isLoadingTab && dragOverOrderId === order.id && draggedOrderId !== order.id
+                  const isDragging = isLoadingTab && draggedOrderId === order.id
+                  return (
+                    <div
+                      key={order.id}
+                      onClick={() => openDetails(order)}
+                      className={`app-card p-3.5 shadow-sm space-y-2.5 transition-colors ${
+                        rowsClickable ? 'cursor-pointer hover:border-sky-300' : ''
+                      } ${isDragging ? 'opacity-50' : ''} ${isDragOver ? 'border-t-2 border-t-[#1a4971] bg-sky-50' : ''}`}
+                      {...dragRowProps(order, section.rows)}
+                    >
+                      <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-2">
+                            {isLoadingTab && renderDragHandle(order, index, section.rows)}
+                            <span className="block truncate text-sm font-extrabold text-slate-800">{customerName(order.customer_id)}</span>
+                          </div>
+                          {isConfirmingTab && renderPhoneControl(order)}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[11px] font-bold text-[var(--primary)]" dir="ltr">{order.external_order_id}</span>
+                            <StageBadge stage={order.stage} />
+                            <span className={`inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${
+                              order.invoice_type === 'cash'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-sky-50 text-sky-700 border-sky-200'
+                            }`}>
+                              {order.invoice_type === 'cash' ? 'نقدي' : 'آجل'}
+                            </span>
+                            {activeStage === 'preparing' && order.pick_wave_id && (
+                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-600" dir="ltr">
+                                {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-end shrink-0">
+                          <span className="num text-sm font-extrabold text-slate-900 block" dir="ltr">
+                            {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
                           </span>
-                        )}
+                          <span className="text-[10px] text-slate-400 font-mono block">{stageDate(order)}</span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-end shrink-0">
-                      <span className="num text-sm font-extrabold text-slate-900 block" dir="ltr">
-                        {formatMoney(orderDisplayTotal(order), { withCurrency: false })}
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-mono block">{stageDate(order)}</span>
-                    </div>
-                  </div>
-                  {isLoadingTab && (
-                    <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
-                      <span className="text-[10px] font-bold text-slate-500">العنوان: </span>
-                      {customerAddress(order.customer_id)}
-                    </div>
-                  )}
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <div className="min-w-0">
-                      <span className="block text-[10px] text-slate-500">المنصة / المندوب</span>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold text-slate-700">
-                        <span>{platformLabel(order.source_app)}</span>
-                        {isLoadingTab ? renderDriverSelector(order) : <span>• {repName(order.rep_id)}</span>}
+                      {isLoadingTab && (
+                        <div className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700">
+                          <span className="text-[10px] font-bold text-slate-500">العنوان: </span>
+                          {customerAddress(order.customer_id)}
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <div className="min-w-0">
+                          <span className="block text-[10px] text-slate-500">{isLoadingTab ? 'المنصة / مندوب التوصيل' : 'المنصة / المندوب'}</span>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold text-slate-700">
+                            <span>{platformLabel(order.source_app)}</span>
+                            {isLoadingTab ? renderDriverSelector(order) : <span>• {repName(order.rep_id)}</span>}
+                          </div>
+                        </div>
+                        <div className="text-end shrink-0">
+                          <span className="block text-[10px] text-slate-500">عدد الأصناف</span>
+                          <span className="num font-bold text-slate-700">{formatNumber(order.lines.length)}</span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-end shrink-0">
-                      <span className="block text-[10px] text-slate-500">عدد الأصناف</span>
-                      <span className="num font-bold text-slate-700">{formatNumber(order.lines.length)}</span>
-                    </div>
-                  </div>
-                  <div
-                    className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {actionable && (
-                      <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={isSelected(order.id)}
-                          onChange={() => toggle(order.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
-                        />
-                        تحديد
-                      </label>
-                    )}
-                    {order.stage !== 'posted' && order.stage !== 'cancelled' && (
-                      <select
-                        value={order.call_status || 'pending'}
-                        onChange={(e) => recordCall.mutate(
-                          { orderId: order.id, callStatus: e.target.value as 'pending' | 'answered' | 'no_answer' | 'scheduled', employeeId },
-                          { onError: (err) => showToast((err as Error).message) }
-                        )}
+                      <div
+                        className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2"
                         onClick={(e) => e.stopPropagation()}
-                        className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-bold text-slate-600"
-                        aria-label={`حالة الاتصال للطلب ${order.external_order_id}`}
                       >
-                        {Object.entries(CALL_STATUS_LABELS).map(([value, label]) => (
-                          <option key={value} value={value}>{label}</option>
-                        ))}
-                      </select>
-                    )}
-                    {actionButton(order)}
-                  </div>
-                </div>
-              )
-            })}
+                        {actionable && (
+                          <label className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600" onClick={(e) => e.stopPropagation()}>
+                            <input
+                              type="checkbox"
+                              checked={isSelected(order.id)}
+                              onChange={() => toggle(order.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              className="h-4 w-4 accent-[var(--primary)] cursor-pointer"
+                            />
+                            تحديد
+                          </label>
+                        )}
+                        {order.stage !== 'posted' && order.stage !== 'cancelled' && (
+                          <select
+                            value={order.call_status || 'pending'}
+                            onChange={(e) => recordCall.mutate(
+                              { orderId: order.id, callStatus: e.target.value as 'pending' | 'answered' | 'no_answer' | 'scheduled', employeeId },
+                              { onError: (err) => showToast((err as Error).message) }
+                            )}
+                            onClick={(e) => e.stopPropagation()}
+                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-bold text-slate-600"
+                            aria-label={`حالة الاتصال للطلب ${order.external_order_id}`}
+                          >
+                            {Object.entries(CALL_STATUS_LABELS).map(([value, label]) => (
+                              <option key={value} value={value}>{label}</option>
+                            ))}
+                          </select>
+                        )}
+                        {actionButton(order)}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            ))}
           </>
         )}
       />
@@ -1670,7 +1941,7 @@ export default function OrderLifecycleBoardTab({
           customer={detailOrder.customer_id ? customerById.get(detailOrder.customer_id) || null : null}
           repName={repName(detailOrder.rep_id)}
           productById={productById}
-          sequenceNo={detailOrder.stage === 'loading' ? loadingSequenceById.get(detailOrder.id) || null : null}
+          sequenceNo={detailOrder.stage === 'loading' ? loadingDisplaySequenceById.get(detailOrder.id) || null : null}
           onClose={() => setDetailOrderId(null)}
         />
       )}

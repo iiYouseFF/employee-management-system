@@ -143,7 +143,8 @@ function buildSingleInvoicePage(
   const grossTotal = linesGross > 0 ? linesGross : round2(netTotal + discountAmount)
   const phone = (order.customerPhone || '').trim()
   const address = (order.customerAddress || '').trim()
-  const repLabel = (order.repName || fallbackRepName || '-').trim() || '-'
+  const orderRep = (order.repName || '').trim()
+  const repLabel = (orderRep && orderRep !== '-' ? orderRep : (fallbackRepName || '').trim()) || '-'
   const paymentLabel = order.invoiceType === 'cash' ? 'نقدي' : 'آجل'
 
   const lineRows = order.lines.length
@@ -212,7 +213,7 @@ function buildSingleInvoicePage(
     ${order.notes ? `<div class="loading-note"><strong>ملاحظات:</strong> ${esc(order.notes)}</div>` : ''}
     <div class="pdf-signatures">
       <span>تسليم المخزن: ......................</span>
-      <span>استلام المندوب: ......................</span>
+      <span>استلام مندوب التوصيل: ......................</span>
       <span>توقيع العميل: ......................</span>
     </div>`
 
@@ -220,7 +221,7 @@ function buildSingleInvoicePage(
     companyName,
     docBadge: `إذن تحميل — فاتورة #${sequenceNo} من ${totalCount}`,
     entityTitle: `<span class="loading-seq-badge">#${esc(formatNumber(sequenceNo))}</span>${esc(platformName(order.sourceApp))} — ${esc(order.externalOrderId)}`,
-    entitySubtitle: `المندوب: ${repLabel} — الدفع: ${paymentLabel}`,
+    entitySubtitle: `مندوب التوصيل: ${repLabel} — الدفع: ${paymentLabel}`,
     meta: [
       { label: 'تاريخ الفاتورة', value: order.orderDate || sheetDate },
       { label: 'تاريخ التحميل', value: sheetDate },
@@ -237,18 +238,18 @@ function buildSingleInvoicePage(
   return `<div class="pdf-print-page loading-invoice-page">${pageHtml.replace(escapedBadge, renderedBadge)}</div>`
 }
 
-export function buildLoadingSheetHtml(input: LoadingSheetInput): string {
+export function buildLoadingSheetHtml(input: LoadingSheetInput, includeStyles = true): string {
   const dir = input.dir ?? 'rtl'
   const orders = input.orders || []
 
   if (orders.length === 0) {
-    const emptyBody = `<style>${SHEET_CSS}</style><section class="pdf-section"><div class="pdf-empty">لا توجد طلبات محمّلة</div></section>`
+    const emptyBody = `<section class="pdf-section"><div class="pdf-empty">لا توجد طلبات محمّلة</div></section>`
     return buildUnifiedReportTemplate({
       companyName: input.companyName,
       docBadge: 'إذن التحميل',
-      entityTitle: `المندوب: ${input.repName || '-'}`,
+      entityTitle: `مندوب التوصيل: ${input.repName || '-'}`,
       meta: [{ label: 'تاريخ التحميل', value: input.date }],
-      bodyHtml: emptyBody,
+      bodyHtml: `${includeStyles ? `<style>${SHEET_CSS}</style>` : ''}${emptyBody}`,
       footerStamp: 'إذن التحميل صادر من النظام',
       dir,
     })
@@ -260,9 +261,26 @@ export function buildLoadingSheetHtml(input: LoadingSheetInput): string {
     )
     .join('\n')
 
-  return `<style>${SHEET_CSS}</style>${pagesHtml}`
+  return `${includeStyles ? `<style>${SHEET_CSS}</style>` : ''}${pagesHtml}`
 }
 
 export async function printLoadingSheet(input: LoadingSheetInput, paperSize?: PaperSize): Promise<boolean> {
   return printHtml(buildLoadingSheetHtml(input), 'إذن التحميل', input.dir ?? 'rtl', paperSize)
+}
+
+/**
+ * Prints one combined document containing a separate loading-permit batch per
+ * delivery rep (car). Each rep's pages are numbered 1..N independently so the
+ * printed order matches the per-rep sequence shown on the board.
+ */
+export async function printSplitLoadingSheets(
+  inputs: LoadingSheetInput[],
+  paperSize?: PaperSize
+): Promise<boolean> {
+  const nonEmpty = inputs.filter((input) => (input.orders || []).length > 0)
+  if (nonEmpty.length === 0) return false
+  const html = nonEmpty
+    .map((input, index) => buildLoadingSheetHtml(input, index === 0))
+    .join('\n')
+  return printHtml(html, 'إذن التحميل', nonEmpty[0].dir ?? 'rtl', paperSize)
 }

@@ -31,9 +31,11 @@ import PostSaveInvoicePrintPrompt from '@/features/sales/PostSaveInvoicePrintPro
 import { printInvoicesBatch } from '@/features/reporting/bulkInvoicePrint'
 import PayCreditInvoiceButton from '@/features/payments/PayCreditInvoiceButton'
 import CustomersTab from '@/features/customers/CustomersTab'
+import PlatformSettingsTab from '@/features/sales/PlatformSettingsTab'
+import { usePlatformSalesSettings } from '@/features/sales/usePlatformSettings'
 import { isPlatformApp, platformMatches, PLATFORM_APPS, PLATFORM_LABELS, type PlatformFilter } from '@/features/sales/platforms'
 
-type CartonaSubTab = 'cash' | 'credit' | 'discounted' | 'customers' | 'lifecycle'
+type CartonaSubTab = 'cash' | 'credit' | 'discounted' | 'customers' | 'lifecycle' | 'settings'
 
 interface DiscountedCartonaInvoice {
   key: string
@@ -85,6 +87,7 @@ function DiscountedCartonaSection({
   const { data: cashRaw = [], isLoading: cashLoading, error: cashError } = useCashInvoices(repFilter, { enabled: canViewCash })
   const { data: creditRaw = [], isLoading: creditLoading, error: creditError } = useCreditInvoices(repFilter, { enabled: canViewCredit })
   const { data: allCreditInvoices = [] } = useCreditInvoices(undefined, { enabled: canCreateCredit })
+  const { data: platformSettings } = usePlatformSalesSettings()
   const { data: customers = [] } = useCustomers()
   const { data: products = [] } = useProducts()
   const { data: stockRows = [] } = useProductStock()
@@ -231,14 +234,20 @@ function DiscountedCartonaSection({
   const [printSizePrompt, promptForSize] = usePrintPrompt()
   const selection = useRowSelection(paginatedRows, (row) => row.key)
 
+  const cashPrefix = platformSettings?.default_cash_prefix || 'PLATFORM-'
+  const creditPrefix = platformSettings?.default_credit_prefix || 'PLATFORM-A-'
+  const creditDueDays = platformSettings?.default_credit_due_days ?? 15
+
   const nextCreditNo = () => {
     const used = new Set((allCreditInvoices as Record<string, unknown>[]).map((inv) => String(inv.invoice_no || '')))
     let n = 2000 + allCreditInvoices.length + 1
-    while (used.has(`PLATFORM-A-${n}`)) n += 1
-    return `PLATFORM-A-${n}`
+    while (used.has(`${creditPrefix}${n}`)) n += 1
+    return `${creditPrefix}${n}`
   }
 
-  const defaultPlatform = platformFilter === 'all' ? 'cartona' : platformFilter
+  const defaultPlatform = platformFilter === 'all'
+    ? (platformSettings?.enabled_platforms[0] ?? 'cartona')
+    : platformFilter
 
   const renderStatusBadge = (row: DiscountedCartonaInvoice) => {
     if (row.invoiceType === 'cash') {
@@ -268,9 +277,9 @@ function DiscountedCartonaSection({
   const openNewDiscountedCash = () => {
     setEditingCash({
       date: getTodayISO(),
-      invoice_no: `PLATFORM-${Date.now().toString().slice(-6)}`,
+      invoice_no: `${cashPrefix}${Date.now().toString().slice(-6)}`,
       customer_id: '',
-      rep_id: '',
+      rep_id: platformSettings?.default_delivery_rep_id || '',
       item: '',
       notes: 'مبيعات المنصات — خصم',
       discount_amount: 0,
@@ -284,9 +293,9 @@ function DiscountedCartonaSection({
       date: today,
       invoice_no: nextCreditNo(),
       customer_id: '',
-      rep_id: '',
+      rep_id: platformSettings?.default_delivery_rep_id || '',
       item: '',
-      due_date: addDays(today, 15),
+      due_date: addDays(today, creditDueDays),
       paid: 0,
       discount_amount: 0,
       source_app: defaultPlatform,
@@ -766,10 +775,20 @@ export default function CartonaTab(props: CartonaTabProps) {
   const { repFilter, reps, showToast, canViewCash, canViewCredit, canViewCustomers, canCreateCash, canCreateCredit, canManageLifecycle, isReadOnly, canCallCustomers } = props
   const { data: cashRaw = [] } = useCashInvoices(repFilter, { enabled: canViewCash })
   const { data: creditRaw = [] } = useCreditInvoices(repFilter, { enabled: canViewCredit })
+  const { data: platformSettings } = usePlatformSalesSettings()
 
   const defaultSubTab: CartonaSubTab = canViewCash ? 'cash' : canViewCredit ? 'credit' : 'discounted'
   const [subTabState, setSubTab] = useState<CartonaSubTab>(defaultSubTab)
-  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all')
+  const [platformFilterOverride, setPlatformFilterOverride] = useState<PlatformFilter | null>(null)
+
+  const enabledPlatformApps = useMemo(
+    () => (platformSettings?.enabled_platforms.length ? platformSettings.enabled_platforms : [...PLATFORM_APPS]),
+    [platformSettings]
+  )
+  const rawPlatformFilter = platformFilterOverride ?? platformSettings?.default_platform ?? 'all'
+  const platformFilter: PlatformFilter =
+    rawPlatformFilter !== 'all' && !enabledPlatformApps.includes(rawPlatformFilter) ? 'all' : rawPlatformFilter
+  const setPlatformFilter = (next: PlatformFilter) => setPlatformFilterOverride(next)
 
   const counts = useMemo(() => {
     const cashList = canViewCash
@@ -796,8 +815,11 @@ export default function CartonaTab(props: CartonaTabProps) {
       tabs.push({ id: 'discounted', label: 'فواتير ذات خصومات', count: counts.discounted })
     }
     if (canViewCustomers) tabs.push({ id: 'customers', label: 'عملاء المنصات' })
-    // Manager-only: the 7-stage delivery/custody board carries its own live counts.
-    if (canManageLifecycle) tabs.push({ id: 'lifecycle', label: 'دورة الطلبات' })
+    // Manager-only: the 7-stage delivery/custody board and platform settings.
+    if (canManageLifecycle) {
+      tabs.push({ id: 'lifecycle', label: 'دورة الطلبات' })
+      tabs.push({ id: 'settings', label: 'الإعدادات' })
+    }
     return tabs
   }, [canViewCash, canViewCredit, canViewCustomers, counts, canManageLifecycle])
 
@@ -815,7 +837,7 @@ export default function CartonaTab(props: CartonaTabProps) {
 
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
         <span className="text-xs font-bold text-slate-500">المنصة:</span>
-        {(['all', ...PLATFORM_APPS] as PlatformFilter[]).map((app) => {
+        {(['all', ...enabledPlatformApps] as PlatformFilter[]).map((app) => {
           const active = platformFilter === app
           const label = app === 'all' ? 'الكل' : PLATFORM_LABELS[app]
           return (
@@ -926,6 +948,10 @@ export default function CartonaTab(props: CartonaTabProps) {
           platformFilter={platformFilter}
           embedded
         />
+      )}
+
+      {activeSubTab === 'settings' && canManageLifecycle && (
+        <PlatformSettingsTab showToast={showToast} />
       )}
     </div>
   )

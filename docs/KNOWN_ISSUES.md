@@ -3,7 +3,7 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0066_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0070_…` or later, never edit applied files)
 
 **Status (2026-12-28):** migrations through `0068_seven_stage_wave_trip_handover_workflow` are applied on the
 remote project (`pswyzpadnicjwdqgwwtd`). The four lifecycle SQL files were restored to the repo as
@@ -31,15 +31,142 @@ on the remote project (recreates `kpi_summary()` with net marketplace route COGS
 `posted` + `cancelled`), pick waves / delivery trips / cash handovers tables + RLS, audit triggers on
 marketplace/custody/wave/trip/handover tables, manager-only `SECURITY DEFINER` RPCs (confirm/cancel/
 delete/call/wave/trip/handover + updated loading/delivery/outcome/posting), and the scoped duplicate
-cleanup above. **The next free remote number is `0069`.**
+cleanup above.
+**Status (2026-12-30, staff/unification `0069`):** `0069_marketplace_loading_sequence.sql` (applied
+2026-12-29, remote `version = 20261229140022`, `name = 0069_marketplace_loading_sequence`: adds
+`marketplace_orders.loading_sequence`, constraint/index, and `reorder_loading_orders(uuid[])`) and
+`0069_unify_employees_and_reps.sql` (applied 2026-12-30, remote `version = 20261230115723`,
+`name = 0069_unify_employees_and_reps`) are **both applied** on `pswyzpadnicjwdqgwwtd`.
+`0069_unify_employees_and_reps` is Phase 1 of merging «إدارة المناديب» into «شؤون الموظفين والرواتب»:
+non-destructive metadata backfill (`department = 'المبيعات'` filled on the 5 NULL-department linked
+employee rows, missing-employee rep insert guard `ON CONFLICT DO NOTHING` (0 inserted), empty-notes
+backfill (0 changed)); field-scoped, loop-safe bidirectional sync triggers
+(`trg_sync_rep_to_employee` `AFTER INSERT OR UPDATE OF name, phone, is_active` and
+`trg_sync_employee_to_rep` `AFTER INSERT OR UPDATE OF full_name, phone, is_active`, both skipping
+`pg_trigger_depth() > 1` or `app.staff_save_rpc = 'on'`); manager-only `SECURITY DEFINER` atomic RPC
+`public.save_employee_profile(...)` (`EXECUTE` revoked from `PUBLIC`/`anon`, granted to
+`authenticated, service_role`); and the `validate_marketplace_employee` ACL narrowing below.
+`manage-staff-auth` Edge Function redeployed (`version 2`, `ACTIVE`, `verify_jwt = true`):
+`MANAGER_ACCOUNT_PROTECTED` (403) blocks `reset_password` and `set_active` for accounts whose
+`user_roles.role = 'manager'`, Auth ban runs before DB status writes, and `user_roles.is_active`
+(`sales_rep` rows only) is kept aligned with `reps.is_active`. A rolled-back dry-run with 12 behavioral
+/RLS/ACL test groups passed before applying, and post-apply checks confirmed zero data drift
+(`reps = 5`, `employees = 21`, `attendance_logs = 387`, `employee_loans = 48`, `salary_sum = 93500`,
+`loans_sum = 21334`, identical MD5 fingerprints on `(employee id, rep_id, base_salary)` and
+`user_roles` roles, and unchanged `user_roles.role` for every user). No new security-advisor findings
+were introduced (remaining advisor lints are pre-existing items listed elsewhere).
 
-### `0068` follow-up (deferred to `0069`, migration track)
+**Shared `0069_` prefix / next-number rule (same precedent as `0031_`, `0042_`, `0051_` below):**
+two applied local files use `0069_` (`0069_marketplace_loading_sequence.sql` and
+`0069_unify_employees_and_reps.sql`); remote history distinguishes them by timestamp version and
+name. Neither file was edited or renamed after apply. They touch disjoint objects
+(`marketplace_orders` / `reorder_loading_orders` vs `reps` / `employees` / staff triggers /
+`save_employee_profile` / `validate_marketplace_employee` grants), so fresh-replay order between them
+does not change the end state. **The next free local/remote migration number is `0070`.** Never
+force-apply local `0038_hr_attendance_loans_payroll.sql` (its remote history row exists via `0043`
+without its backfill; force-applying would re-seed HR rows). `docs/KNOWN_ISSUES.md` is the source of
+truth for remote migration mapping.
 
-- `public.validate_marketplace_employee(uuid, uuid)` (created in `0068`) is `SECURITY DEFINER` and
-  granted `EXECUTE` to `authenticated` without a `public.is_manager()` guard, so any signed-in user
-  can distinguish valid `(owner_id, employee_id)` pairs from invalid ones by the raised error.
-  Fix in `0069` by adding a manager guard (or narrowing EXECUTE to trusted definer contexts / making
-  it `SECURITY INVOKER`); never edit applied `0068`.
+### `0068` follow-up — **Resolved by `0069_unify_employees_and_reps`**
+
+- ~~`public.validate_marketplace_employee(uuid, uuid)` is granted `EXECUTE` to `authenticated`
+  without an `is_manager()` guard (pair-existence oracle).~~ **Resolved in `0069`** by narrowing
+  grants: `REVOKE ALL ... FROM PUBLIC, anon, authenticated; GRANT EXECUTE ... TO service_role;`
+  (function body from `0068` unchanged — never edited). All 10 callers (`confirm_marketplace_orders`,
+  `start_orders_delivery`, `cancel_marketplace_order`, `record_marketplace_order_call`,
+  `create_marketplace_pick_wave`, `create_or_update_delivery_trip`, `create_manager_cash_handover`,
+  `assign_orders_to_loading`, `record_delivery_outcome_to_custody`, `accountant_post_custody_orders`)
+  were verified in `pg_proc` to be `SECURITY DEFINER` functions owned by `postgres` (and themselves
+  manager-gated), so they keep calling it regardless of the narrowed grant. Post-apply ACL check:
+  `anon=false`, `authenticated=false`, `service_role=true`. Rollback (if ever needed, in a new
+  migration): `GRANT EXECUTE ON FUNCTION public.validate_marketplace_employee(uuid, uuid) TO authenticated;`
+
+### Open staff/HR data items from `0069` (require owner decision / Phase 2 UI — intentionally NOT changed in `0069`)
+
+1. **`amr.saber` rep card linked to a `manager` role (security-relevant, awaiting owner decision).**
+   Rep «عمرو صابر» (`reps.id = 20b7ee78-1823-4ae4-a165-c82eb343b7a6`,
+   `reps.user_id = 9681d188-1aff-489f-acc5-1976d4b8b109`, `username = amr.saber`) maps in
+   `public.user_roles` to **`role = 'manager'`** (owner `3a80520e-8243-4ac5-90dd-b21d7d067d48`), not
+   `sales_rep`. `current_role_name()` skips the `reps.is_active` check for `manager` rows, so this
+   login has **full manager access even if `reps.is_active` or `employees.is_active` is set to false**
+   (only an Auth ban, which `manage-staff-auth` now refuses for managers, or `user_roles` changes would
+   block it). `0069` SQL intentionally left `user_roles.role` untouched; `manage-staff-auth` v2 refuses
+   ban/password-reset on it (`MANAGER_ACCOUNT_PROTECTED`), and `save_employee_profile` only touches
+   `user_roles.is_active` for `role = 'sales_rep'`. **Owner decision needed:** either (a) it is
+   intentionally a manager login → keep role and unlink from the rep card, or (b) it should be a sales
+   rep → run a separate approved `migration` to set `user_roles.role = 'sales_rep'`. Never auto-change.
+2. **Two duplicate-person pairs with overlapping attendance (must not be auto-merged in SQL).**
+   Each pair is an unlinked HR `employees` row and a separate rep-linked `employees` row for the same
+   person, both carrying `attendance_logs` rows on overlapping dates (`UNIQUE(employee_id, work_date)`
+   means re-pointing attendance directly would violate unique keys on those overlapping days; loans on
+   Pair B reference `employees(id)` with `ON DELETE RESTRICT`, and six `marketplace_*.*_employee_id`
+   columns reference `employees(id)` with `ON DELETE SET NULL`). Reconcile only through explicit
+   manager-chosen Phase 2 UI actions (or a dedicated approved data-fix migration after owner review):
+   - **Pair A (same phone `01272778251`):** unlinked HR employee
+     `6bdbf2fd-9fc5-4c8c-b237-5880ed666709` («عبده الله», `job_title = 'مندوب الابليكشين'`,
+     `base_salary = 7500`, 27 attendance rows `2026-11-30`..`2026-12-29`, 0 loans) ↔ linked employee
+     `dc9fd08b-cd42-48bd-a02b-f112fdb0eec6` (rep `503031dc-48d5-45f9-aee2-41e6f4347ffa`
+     «عبدالله محمد», `base_salary = 0`, 19 attendance rows, 0 loans) — **19 overlapping dates**.
+   - **Pair B (same name «عمرو احمد» and phone `01272241885`):** unlinked HR employee
+     `1e48af3c-cf56-4527-9944-87672828d166` («عمرو احمد», `job_title = 'مندوب الابليكشين'`,
+     `base_salary = 0`, 22 attendance rows `2026-12-03`..`2026-12-28`, 0 loans) ↔ linked employee
+     `7f109439-7089-4007-bcef-02cc8310a551` (rep `78e78e89-1b37-411e-a433-d2b1cb1bd5eb`
+     «عمرو احمد», `base_salary = 7000`, 2 loans, 23 attendance rows) — **22 overlapping dates**.
+   - Also unlinked HR row with rep-like job title and no `reps` record: «ادهم مجدى»
+     `293a4926-937d-4c16-9cac-53a1bb678e50` (`job_title = 'مندوب'`, `base_salary = 7500`, `phone` NULL).
+   - Historical context for `base_salary = 0` / `department = NULL` on rep-linked rows: `0042` reset +
+     `0043` skipping `0038` backfill + `0046` permissions updates firing the old unscoped
+     `trg_sync_rep_to_employee` upsert left 4 of the 5 linked employee rows with `base_salary = 0`.
+     `0069` scoped that trigger to `UPDATE OF name, phone, is_active` and filled `department`, but
+     **deliberately did not guess salaries** (`overtime_hourly_rate` is `0` on all rows). Managers must
+     enter salaries explicitly. `save_employee_profile` refuses linking to an already-linked `reps` row
+     or unlinking an already-linked employee (`p_is_sales_rep = false`), preventing new accidental splits.
+
+### Post-apply `reviewer` follow-ups on `0069` / `manage-staff-auth` v2 (non-blocking for Phase 1; must be routed before Phase 2 ships)
+
+Reviewed after remote apply and Edge deploy (verdict: PASS WITH NOTES, 0 Critical / 0 blockers;
+RLS, tenant isolation, `search_path`, GUC subtransaction safety, grants, and rollback signature all
+verified clean). Open follow-ups, intentionally **not** patched by editing applied `0069`:
+
+1. **M1 — Reactivation desync on login-bearing reps (`bugfix` now + `feature` Phase 2 acceptance criterion).**
+   `set_active` deactivation sets Auth `ban_duration = '876000h'` and `user_roles.is_active = false`
+   (`supabase/functions/manage-staff-auth/index.ts:391-420`). Reactivating from the live HR form
+   (`src/features/hr/EmployeeFormModal.tsx:230-231`, `src/features/hr/useHr.ts:84-87`) writes only
+   `employees.is_active = true` (mirrored to `reps.is_active` by `trg_sync_employee_to_rep`), and
+   calling `save_employee_profile(..., p_is_active => true)` (`0069` lines 325-333) updates
+   `reps`/`employees`/`user_roles` but **cannot clear Auth `ban_duration`**. Result: UI shows «نشط»
+   while login is still blocked (fail-closed, no unauthorized access; current workaround: toggle
+   off→on in «إدارة المناديب» via `set_active`). **Fix:** route activation of any rep with
+   `reps.user_id IS NOT NULL` through `manage-staff-auth` `set_active` (clears Auth ban) — small
+   `bugfix` on HR save path now, and mandatory Phase 2 rule for the unified Active toggle.
+2. **m1 — `save_employee_profile` notes/omitted-field overwrite semantics (`0070` migration + Phase 2 caller contract).**
+   `0069` lines 308-322 write `reps.notes = v_notes` (`NULL` when `p_notes` omitted), although `notes`
+   is not trigger-synced and is also edited independently in Reps (`src/features/reps/useReps.ts:66`);
+   `p_base_salary` rejects NULL and defaults to `0` (`0069` lines 178, 222). The RPC has **zero frontend
+   callers today**. Before Phase 2 wires it, either run a small `0070` migration (`CREATE OR REPLACE`
+   only: omit `notes` from `reps` update or `COALESCE(v_notes, r.notes)`) and have Phase 2 callers always
+   pass full form state (including `p_is_sales_rep: true` for already-linked employees and
+   `p_base_salary` from the form, never relying on defaults). Also in Phase 2: treat returned `rep_id`
+   as `string | null` (RPC returns NULL for non-reps although codegen types it `string`) and map
+   non-`unique_violation` errors through `friendlyError`.
+3. **m2 — `manage-staff-auth` `create_rep` cleanup ignores `deleteUser` error result (`bugfix`, Edge v3).**
+   `supabase/functions/manage-staff-auth/index.ts:230-234` uses
+   `await admin.auth.admin.deleteUser(newUserId).catch(() => undefined)`, but supabase-js resolves
+   `{ data, error }` instead of throwing, so a failed cleanup is silently ignored; retrying the same
+   username can then fail `createUser` and return `USERNAME_TAKEN` (misleading message). Requires both
+   link failure and cleanup failure (low probability, no role attached → no privilege). Fix: check
+   `const { error: delErr } = await admin.auth.admin.deleteUser(...)` and surface a specific message.
+4. **m3 — `create_rep` on an inactive rep returns `BAN_UPDATE_FAILED` after linking (`bugfix`, Edge v3, or Phase 2).**
+   `index.ts:225-233,266-273`: linking succeeds first, then ban failure returns HTTP 400; retrying
+   `create_rep` hits `REP_ALREADY_LINKED` (409). Fail-closed (`reps.is_active=false` and
+   `user_roles.is_active=false` block `current_role_name()`). Fix: treat post-link ban failure on an
+   already-inactive rep as non-fatal (success with warning, matching the DB-level block).
+5. **m4 — Cross-feature React Query caches not invalidated after sync (`bugfix` or Phase 2 `feature`).**
+   `useHr.ts:94-97` invalidates only `['hr', 'employees']` / `['hr', 'payroll']`; `useReps.ts`
+   invalidates `['reps']` / `['rep_directory']` but not `['hr', ...]`. With `staleTime: 60s`
+   (`src/shared/lib/query.ts:6-7`), the other tab can show stale name/phone/active for up to 60s
+   (DB state is correct). Invalidate both key families after saves in either hook (Phase 2 already
+   plans `['hr']`, `['reps']`, `['rep_directory']`).
 
 **Status (2026-12-02):** migrations through `0051_fix_credit_limit_lookup` are applied on the
 remote project. The local `0038_hr_attendance_loans_payroll.sql` file remains on disk but is now

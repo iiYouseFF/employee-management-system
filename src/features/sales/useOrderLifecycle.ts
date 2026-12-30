@@ -23,9 +23,9 @@ export type OrderStageWithCancelled = OrderStage | typeof CANCELLED_STAGE
 
 export const ORDER_STAGE_LABELS: Record<OrderStageWithCancelled, string> = {
   confirming: 'التأكيد',
-  preparing: 'التجهيز',
+  preparing: 'التحضير',
   loading: 'التحميل',
-  delivery: 'التسليم',
+  delivery: 'الشحن',
   outcome: 'النتيجة',
   in_custody: 'العهدة',
   posted: 'الترحيل',

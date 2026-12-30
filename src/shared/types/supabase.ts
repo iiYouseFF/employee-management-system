@@ -1393,6 +1393,126 @@ export type Database = {
           },
         ]
       }
+      platform_delivery_rep_settings: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          custody_limit: number | null
+          default_platform: string
+          default_route: string
+          id: string
+          is_delivery_enabled: boolean
+          max_daily_orders: number | null
+          notes: string
+          owner_id: string
+          rep_id: string
+          sort_order: number
+          updated_at: string
+          vehicle_plate: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          custody_limit?: number | null
+          default_platform?: string
+          default_route?: string
+          id?: string
+          is_delivery_enabled?: boolean
+          max_daily_orders?: number | null
+          notes?: string
+          owner_id?: string
+          rep_id: string
+          sort_order?: number
+          updated_at?: string
+          vehicle_plate?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          custody_limit?: number | null
+          default_platform?: string
+          default_route?: string
+          id?: string
+          is_delivery_enabled?: boolean
+          max_daily_orders?: number | null
+          notes?: string
+          owner_id?: string
+          rep_id?: string
+          sort_order?: number
+          updated_at?: string
+          vehicle_plate?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "platform_delivery_rep_settings_rep_id_fkey"
+            columns: ["rep_id"]
+            isOneToOne: false
+            referencedRelation: "reps"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      platform_sales_settings: {
+        Row: {
+          created_at: string
+          created_by: string | null
+          default_cash_prefix: string
+          default_credit_due_days: number
+          default_credit_prefix: string
+          default_delivery_rep_id: string | null
+          default_platform: string
+          delivery_routes: string[]
+          enabled_platforms: string[]
+          id: string
+          owner_id: string
+          require_call_before_confirm: boolean
+          require_driver_before_delivery: boolean
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          created_by?: string | null
+          default_cash_prefix?: string
+          default_credit_due_days?: number
+          default_credit_prefix?: string
+          default_delivery_rep_id?: string | null
+          default_platform?: string
+          delivery_routes?: string[]
+          enabled_platforms?: string[]
+          id?: string
+          owner_id?: string
+          require_call_before_confirm?: boolean
+          require_driver_before_delivery?: boolean
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          created_by?: string | null
+          default_cash_prefix?: string
+          default_credit_due_days?: number
+          default_credit_prefix?: string
+          default_delivery_rep_id?: string | null
+          default_platform?: string
+          delivery_routes?: string[]
+          enabled_platforms?: string[]
+          id?: string
+          owner_id?: string
+          require_call_before_confirm?: boolean
+          require_driver_before_delivery?: boolean
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "platform_sales_settings_default_delivery_rep_id_fkey"
+            columns: ["default_delivery_rep_id"]
+            isOneToOne: false
+            referencedRelation: "reps"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       product_categories: {
         Row: {
           created_at: string
@@ -2705,6 +2825,35 @@ export type Database = {
         Args: { p_invoice: Json; p_lines: Json; p_manager_override?: boolean }
         Returns: string
       }
+      save_employee_profile: {
+        Args: {
+          p_address?: string
+          p_base_salary?: number
+          p_department?: string
+          p_emergency_contact_name?: string
+          p_emergency_contact_phone?: string
+          p_employee_id?: string
+          p_employment_type?: string
+          p_full_name: string
+          p_hire_date?: string
+          p_is_active?: boolean
+          p_is_sales_rep?: boolean
+          p_job_title?: string
+          p_monthly_target?: number
+          p_national_id?: string
+          p_notes?: string
+          p_payment_method?: string
+          p_phone?: string
+          p_rep_id?: string
+          p_shift_end?: string
+          p_shift_start?: string
+          p_termination_date?: string
+        }
+        Returns: {
+          employee_id: string
+          rep_id: string
+        }[]
+      }
       save_sales_return: {
         Args: { p_lines: Json; p_return: Json }
         Returns: string
@@ -2941,4 +3090,3 @@ export const Constants = {
     },
   },
 } as const
-

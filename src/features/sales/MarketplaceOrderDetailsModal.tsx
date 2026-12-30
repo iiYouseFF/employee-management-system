@@ -175,7 +175,7 @@ export default function MarketplaceOrderDetailsModal({
           <InfoBox label="عنوان العميل" value={cleanAddress || 'غير مسجل'} muted={!cleanAddress} />
           <InfoBox label="رقم الطلب / الفاتورة" value={order.external_order_id} mono dir="ltr" />
           <InfoBox label="تاريخ الطلب" value={displayDate(order.order_date)} />
-          <InfoBox label="المندوب / السائق" value={repName || 'غير معيّن'} muted={!repName || repName === '-'} />
+          <InfoBox label="مندوب التوصيل" value={repName || 'غير معيّن'} muted={!repName || repName === '-'} />
           <InfoBox
             label="حالة الاتصال"
             value={CALL_STATUS_LABELS[callStatus] || callStatus}

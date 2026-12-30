@@ -10,6 +10,10 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4'
 // Security:
 //   - Caller JWT is verified with the anon client, then public.is_manager().
 //   - Every target is re-checked against the caller's tenant (current_owner_id).
+//   - Accounts with user_roles.role = 'manager' are never banned, password-reset,
+//     or role-deactivated from this rep-scoped function (MANAGER_ACCOUNT_PROTECTED).
+//   - Status changes keep reps.is_active (and via trigger employees.is_active),
+//     user_roles.is_active (sales_rep rows only), and Auth ban_duration aligned.
 //   - Service-role client is only used after the authorization gate.
 
 const corsHeaders: Record<string, string> = {
@@ -172,7 +176,7 @@ Deno.serve(async (req: Request) => {
       // Target must exist, belong to this manager's tenant, and be unlinked.
       const { data: rep, error: repError } = await admin
         .from('reps')
-        .select('id, owner_id, user_id')
+        .select('id, owner_id, user_id, is_active')
         .eq('id', repId)
         .eq('owner_id', ownerId)
         .maybeSingle()
@@ -248,6 +252,26 @@ Deno.serve(async (req: Request) => {
         console.error('user_roles username update failed:', roleNameError.message)
       }
 
+      // Keep the new login's active state consistent with the rep row. Even if a
+      // ban call fails, reps.is_active = false already blocks current_role_name().
+      const roleActive = rep.is_active !== false
+      const { error: roleActiveError } = await admin
+        .from('user_roles')
+        .update({ is_active: roleActive })
+        .eq('user_id', newUserId)
+        .eq('role', 'sales_rep')
+      if (roleActiveError) {
+        console.error('user_roles is_active update failed:', roleActiveError.message)
+      }
+      if (!roleActive) {
+        const { error: banError } = await admin.auth.admin.updateUserById(newUserId, {
+          ban_duration: '876000h',
+        })
+        if (banError) {
+          return fail('BAN_UPDATE_FAILED', banError.message, 400)
+        }
+      }
+
       await recordEvent(admin, {
         ownerId,
         userId: newUserId,
@@ -283,6 +307,22 @@ Deno.serve(async (req: Request) => {
       }
       if (!rep) {
         return fail('REP_NOT_FOUND', 'Staff account not found for this tenant', 404)
+      }
+
+      const { data: targetRole, error: targetRoleError } = await admin
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', targetUserId)
+        .maybeSingle()
+      if (targetRoleError) {
+        return fail('SERVER_ERROR', 'Could not verify target account role', 500)
+      }
+      if (targetRole?.role === 'manager') {
+        return fail(
+          'MANAGER_ACCOUNT_PROTECTED',
+          'Manager accounts cannot be managed from the sales reps screen',
+          403,
+        )
       }
 
       const { error: updateError } = await admin.auth.admin.updateUserById(targetUserId, {
@@ -329,6 +369,33 @@ Deno.serve(async (req: Request) => {
         return fail('REP_NOT_FOUND', 'Rep not found', 404)
       }
 
+      // Guard manager accounts and apply the Auth ban BEFORE changing DB rows so a
+      // ban failure never leaves reps/employees out of sync with Auth.
+      if (rep.user_id) {
+        const { data: targetRole, error: targetRoleError } = await admin
+          .from('user_roles')
+          .select('role')
+          .eq('user_id', rep.user_id)
+          .maybeSingle()
+        if (targetRoleError) {
+          return fail('SERVER_ERROR', 'Could not verify target account role', 500)
+        }
+        if (targetRole?.role === 'manager') {
+          return fail(
+            'MANAGER_ACCOUNT_PROTECTED',
+            'Manager accounts cannot be managed from the sales reps screen',
+            403,
+          )
+        }
+
+        const { error: banError } = await admin.auth.admin.updateUserById(rep.user_id, {
+          ban_duration: active ? 'none' : '876000h',
+        })
+        if (banError) {
+          return fail('BAN_UPDATE_FAILED', banError.message, 400)
+        }
+      }
+
       const { error: updateError } = await admin
         .from('reps')
         .update({ is_active: active })
@@ -338,12 +405,17 @@ Deno.serve(async (req: Request) => {
         return fail('STATUS_UPDATE_FAILED', updateError.message, 400)
       }
 
+      // Trigger fn_sync_rep_to_employee mirrors is_active to employees. Keep
+      // user_roles.is_active aligned for sales_rep rows (current_role_name checks it).
       if (rep.user_id) {
-        const { error: banError } = await admin.auth.admin.updateUserById(rep.user_id, {
-          ban_duration: active ? 'none' : '876000h',
-        })
-        if (banError) {
-          return fail('BAN_UPDATE_FAILED', banError.message, 400)
+        const { error: roleActiveError } = await admin
+          .from('user_roles')
+          .update({ is_active: active })
+          .eq('user_id', rep.user_id)
+          .eq('role', 'sales_rep')
+          .eq('owner_id', ownerId)
+        if (roleActiveError) {
+          return fail('STATUS_UPDATE_FAILED', roleActiveError.message, 400)
         }
       }
 

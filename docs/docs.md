@@ -351,7 +351,9 @@ Immutable system audit record tracking data changes across all tables.
 - **`receive_stock(...)` & `adjust_stock(...)` (`SECURITY DEFINER`):**
   Updates warehouse stock on incoming shipments (calculating new weighted average unit cost) or records physical stock audit adjustments.
 - **Username auth (no public signup):**
-  Login is internal-username only: the client normalizes `<username>` and signs in with the synthetic email `<username>@elmasrya.internal`. `get_email_by_phone()` was dropped in `0058` (it allowed anon phone→email enumeration). Managers create/reset/deactivate staff login accounts through the `manage-staff-auth` Edge Function, which verifies the caller JWT, requires `is_manager()`, scopes targets to `current_owner_id()`, and writes an audit row to `public.auth_events`.
+  Login is internal-username only: the client normalizes `<username>` and signs in with the synthetic email `<username>@elmasrya.internal`. `get_email_by_phone()` was dropped in `0058` (it allowed anon phone→email enumeration). Managers create/reset/deactivate staff login accounts through the `manage-staff-auth` Edge Function, which verifies the caller JWT, requires `is_manager()`, scopes targets to `current_owner_id()`, refuses password-reset/ban on `manager`-role accounts (`MANAGER_ACCOUNT_PROTECTED`), and writes an audit row to `public.auth_events`.
+- **Staff & reps unification (`0069_unify_employees_and_reps`, Phase 1):**
+  `public.save_employee_profile(...)` (`SECURITY DEFINER`, manager-only `is_manager()` + `current_owner_id()` guard, `EXECUTE` for `authenticated, service_role` only) atomically creates/updates an `employees` row and optionally creates/links/updates its 1:1 `reps` row without deleting, unlinking, or touching `user_roles.role` (it updates `user_roles.is_active` for `sales_rep` rows only). Bidirectional field-scoped triggers `trg_sync_rep_to_employee` (`UPDATE OF name, phone, is_active`) and `trg_sync_employee_to_rep` (`UPDATE OF full_name, phone, is_active`) keep name/phone/`is_active` aligned while legacy tabs coexist, guarded by `pg_trigger_depth() > 1` and the `app.staff_save_rpc` GUC. `validate_marketplace_employee(uuid, uuid)` `EXECUTE` is narrowed to `service_role` (called internally by `SECURITY DEFINER` manager RPCs). Reactivation of login-bearing reps must go through `manage-staff-auth` `set_active` to clear the Auth ban (see `docs/KNOWN_ISSUES.md`).
 
 ---
 
@@ -731,7 +733,7 @@ src/
 ## 7. Deployment & Operational Lifecycle
 
 - **Hosting Environment:** Optimized for Vercel Static Hosting with automated build pipeline (`npm run build`).
-- **Database Migrations:** Version-controlled sequential SQL migrations stored under `supabase/migrations/` (from `0001_init.sql` up to `0049_customer_statement_view_opening_balance.sql`; versions `0004`–`0006` were skipped historically).
+- **Database Migrations:** Version-controlled sequential SQL migrations stored under `supabase/migrations/` (`0001` through `0069` applied remotely; some local numeric prefixes are shared by two applied files — see `docs/KNOWN_ISSUES.md` for the authoritative remote version/name mapping; next free number `0070`; versions `0004`–`0006` were skipped historically; local `0038` is recorded as applied via `0043` and must never be force-applied).
 - **Type Generation:** Continuous alignment with the database schema through the Supabase CLI (`supabase gen types typescript`).
 
 ---
