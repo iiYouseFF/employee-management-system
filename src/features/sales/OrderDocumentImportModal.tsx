@@ -13,6 +13,7 @@ import {
   buildAliasUpsert,
   matchCustomer,
   matchProduct,
+  mergeMarketplaceOrderLines,
   type CustomerLike,
   type InvoiceType,
   type SoldUnitType,
@@ -638,7 +639,17 @@ export default function OrderDocumentImportModal({
         } else {
           const ownerId = await getTenantId()
           const discountAmount = Math.max(0, Number(order.discountAmount) || 0)
-          const gross = lines.reduce((sum, line) => sum + line.qty * line.unit_price, 0)
+          const { lines: orderLines } = mergeMarketplaceOrderLines(
+            lines.map((line) => ({
+              product_id: line.product_id,
+              ordered_qty: Number(line.qty) || 0,
+              unit_price: Number(line.unit_price) || 0,
+              sold_unit_type: line.sold_unit_type === 'package' ? 'package' : 'unit',
+              unit_label: line.unit_label || null,
+              conversion_factor: line.conversion_factor || 1,
+            }))
+          )
+          const gross = orderLines.reduce((sum, line) => sum + line.ordered_qty * line.unit_price, 0)
           const netAmount = Math.max(0, Math.round((gross - discountAmount) * 100) / 100)
           const downPayment = Math.min(netAmount, Math.max(0, Number(order.downPayment) || 0))
 
@@ -666,16 +677,11 @@ export default function OrderDocumentImportModal({
           const orderId = (inserted as { id: string }).id
           const { error: linesError } = await supabase
             .from('marketplace_order_lines')
-            .insert(lines.map((line) => ({
+            .insert(orderLines.map((line) => ({
+              ...line,
               owner_id: ownerId,
               order_id: orderId,
-              product_id: line.product_id,
-              ordered_qty: line.qty,
               delivered_qty: 0,
-              unit_price: line.unit_price,
-              sold_unit_type: line.sold_unit_type || 'unit',
-              unit_label: line.unit_label || null,
-              conversion_factor: line.conversion_factor || 1,
             })))
           if (linesError) {
             const { error: cleanupError } = await supabase

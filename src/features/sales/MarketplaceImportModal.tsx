@@ -21,6 +21,8 @@ import {
   matchCustomer,
   matchProduct,
   buildAliasUpsert,
+  countDuplicateMarketplaceLines,
+  mergeMarketplaceOrderLines,
   type SourceApp,
   type InvoiceType,
   type SoldUnitType,
@@ -451,7 +453,7 @@ export default function MarketplaceImportModal({
         }
         if (!customerId) throw new Error('العميل غير محدد')
 
-        const lines = postableLines(order).map((l) => {
+        const rawLines = postableLines(order).map((l) => {
           const product = productById.get(l.productId)
           return {
             product_id: l.productId,
@@ -462,6 +464,7 @@ export default function MarketplaceImportModal({
             conversion_factor: lineConversion(product, l.soldUnitType),
           }
         })
+        const { lines } = mergeMarketplaceOrderLines(rawLines)
         if (lines.length === 0) throw new Error('لا توجد أصناف صالحة في هذا الطلب')
 
         const ownerId = await getTenantId()
@@ -879,6 +882,17 @@ export default function MarketplaceImportModal({
                       {!isDuplicateNow(order) && !order.repId && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">بدون مندوب</span>
                       )}
+                      {(() => {
+                        const dupCount = countDuplicateMarketplaceLines(postableLines(order))
+                        return dupCount > 0 ? (
+                          <span
+                            className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 border border-sky-200 text-[10px] font-bold"
+                            title="توجد أسطر مربوطة بنفس الصنف ونفس نوع الوحدة؛ سيتم دمج كمياتها وحساب متوسط السعر تلقائياً عند الحفظ"
+                          >
+                            سيُدمج {dupCount} سطر مكرر
+                          </span>
+                        ) : null
+                      })()}
                       {order.discountAmount > 0 && (
                         <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-700 border border-orange-200 text-[10px] font-bold">
                           خصم {formatMoney(order.discountAmount)}

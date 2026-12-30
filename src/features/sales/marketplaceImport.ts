@@ -735,3 +735,72 @@ export function buildAliasUpsert(
     sold_unit_type: soldUnitType,
   }
 }
+
+export type MarketplaceLineInsert = {
+  product_id: string
+  ordered_qty: number
+  unit_price: number
+  sold_unit_type: SoldUnitType
+  unit_label: string | null
+  conversion_factor: number
+}
+
+/**
+ * Counts how many lines share an already-seen `(product_id, sold_unit_type)` key.
+ */
+export function countDuplicateMarketplaceLines(
+  lines: readonly { productId: string; soldUnitType: SoldUnitType }[]
+): number {
+  const seen = new Set<string>()
+  let duplicates = 0
+  for (const line of lines) {
+    if (!line.productId) continue
+    const key = `${line.productId}:${line.soldUnitType}`
+    if (seen.has(key)) duplicates += 1
+    else seen.add(key)
+  }
+  return duplicates
+}
+
+/**
+ * Consolidates lines that share `(product_id, sold_unit_type)` so inserts
+ * satisfy `marketplace_order_lines_order_id_product_id_sold_unit_type_key`.
+ * Quantities are summed (4 dp) and `unit_price` is the qty-weighted average (2 dp).
+ */
+export function mergeMarketplaceOrderLines(
+  lines: readonly MarketplaceLineInsert[]
+): { lines: MarketplaceLineInsert[]; mergedCount: number } {
+  const grouped = new Map<string, MarketplaceLineInsert & { gross: number }>()
+  let mergedCount = 0
+
+  for (const line of lines) {
+    const qty = Number(line.ordered_qty) || 0
+    const unitPrice = Number(line.unit_price) || 0
+    const key = `${line.product_id}:${line.sold_unit_type}`
+    const existing = grouped.get(key)
+    if (!existing) {
+      grouped.set(key, {
+        ...line,
+        ordered_qty: Math.round(qty * 10000) / 10000,
+        unit_price: Math.round(unitPrice * 100) / 100,
+        gross: qty * unitPrice,
+      })
+    } else {
+      mergedCount += 1
+      existing.gross += qty * unitPrice
+      existing.ordered_qty = Math.round((existing.ordered_qty + qty) * 10000) / 10000
+      existing.unit_price =
+        existing.ordered_qty > 0
+          ? Math.round((existing.gross / existing.ordered_qty) * 100) / 100
+          : 0
+      if (!existing.unit_label && line.unit_label) {
+        existing.unit_label = line.unit_label
+      }
+    }
+  }
+
+  return {
+    lines: Array.from(grouped.values()).map(({ gross: _gross, ...rest }) => rest),
+    mergedCount,
+  }
+}
