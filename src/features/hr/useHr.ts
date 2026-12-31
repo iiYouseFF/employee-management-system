@@ -10,6 +10,7 @@ import type {
   EmployeePayrollPayoutRow,
   EmployeeRow,
   EmploymentType,
+  LoanStatus,
   MonthlyPayrollRow,
 } from './hr.types'
 
@@ -272,6 +273,58 @@ export function useCreateLoan() {
       void qc.invalidateQueries({ queryKey: EMP_LOANS_KEY(vars.employee_id) })
       void qc.invalidateQueries({ queryKey: ['hr', 'payroll'] })
       void qc.invalidateQueries({ queryKey: ['expenses'] })
+    },
+  })
+}
+
+export interface UpdateLoanInput {
+  id: string
+  employee_id: string
+  loan_date: string
+  total_amount: number
+  monthly_installment: number
+  remaining_amount: number
+  notes?: string | null
+}
+
+export function useUpdateLoan() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (input: UpdateLoanInput) => {
+      if (
+        !Number.isFinite(input.total_amount) ||
+        !Number.isFinite(input.monthly_installment) ||
+        !Number.isFinite(input.remaining_amount)
+      ) {
+        throw new Error('Invalid loan amounts')
+      }
+      const totalP = toPiastres(input.total_amount)
+      const installmentP = toPiastres(input.monthly_installment)
+      const remainingP = toPiastres(input.remaining_amount)
+      if (totalP <= 0 || installmentP <= 0 || remainingP < 0 || remainingP > totalP) {
+        throw new Error('Invalid loan amounts')
+      }
+      const status: LoanStatus = remainingP <= 0 ? 'settled' : 'active'
+      const { data, error } = await supabase
+        .from('employee_loans')
+        .update({
+          loan_date: input.loan_date,
+          total_amount: fromPiastres(totalP),
+          monthly_installment: fromPiastres(installmentP),
+          remaining_amount: fromPiastres(remainingP),
+          status,
+          notes: input.notes?.trim() || null,
+        })
+        .eq('id', input.id)
+        .select('id')
+        .maybeSingle()
+      if (error) throw error
+      if (!data) throw new Error('Loan not found or update blocked')
+    },
+    onSuccess: (_data, vars) => {
+      void qc.invalidateQueries({ queryKey: LOANS_KEY })
+      void qc.invalidateQueries({ queryKey: EMP_LOANS_KEY(vars.employee_id) })
+      void qc.invalidateQueries({ queryKey: ['hr', 'payroll'] })
     },
   })
 }

@@ -8,7 +8,8 @@ import { formatNumber, fromPiastres, toPiastres } from '@/shared/lib/format'
 import { useSettings } from '@/features/settings/useSettings'
 import { useAuth } from '@/features/auth/useAuth'
 import { printSalarySlip, shareSalarySlipWhatsApp } from '@/features/reporting/pdfGenerators'
-import type { AdjustmentKind, EmployeePayrollPayoutRow, EmployeeRow } from '../hr.types'
+import type { AdjustmentKind, EmployeeLoanRow, EmployeePayrollPayoutRow, EmployeeRow } from '../hr.types'
+import LoanEditModal from '../LoanEditModal'
 import {
   useEmployeeAdjustmentsByEmployee,
   useEmployeeLoansByEmployee,
@@ -42,6 +43,7 @@ export default function EmployeePaymentsHistoryTab({
 }: EmployeePaymentsHistoryTabProps) {
   const [kindFilter, setKindFilter] = useState<'all' | AdjustmentKind>('all')
   const [sharingId, setSharingId] = useState<string | null>(null)
+  const [editingLoan, setEditingLoan] = useState<EmployeeLoanRow | null>(null)
   const [printSizePrompt, promptForSize] = usePrintPrompt()
 
   const { data: payouts = [], isLoading: payoutsLoading, isError: payoutsError } = useEmployeePayouts(employee.id)
@@ -296,15 +298,24 @@ export default function EmployeePaymentsHistoryTab({
                 <div key={loan.id} className="rounded-xl border border-slate-200 bg-white p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-700 font-num tabular-nums">{loan.loan_date}</span>
-                    <span
-                      className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-bold ${
-                        loan.status === 'settled'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                          : 'border-amber-200 bg-amber-50 text-amber-800'
-                      }`}
-                    >
-                      {loan.status === 'settled' ? 'مسددة' : 'نشطة'}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-bold ${
+                          loan.status === 'settled'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-amber-200 bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {loan.status === 'settled' ? 'مسددة' : 'نشطة'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingLoan(loan)}
+                        className="app-btn app-btn-sm border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      >
+                        تعديل
+                      </button>
+                    </div>
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-xs">
                     <div>
@@ -400,6 +411,15 @@ export default function EmployeePaymentsHistoryTab({
           </div>
         )}
       </section>
+
+      {editingLoan && (
+        <LoanEditModal
+          loan={editingLoan}
+          employeeName={employee.full_name}
+          onClose={() => setEditingLoan(null)}
+          showToast={showToast}
+        />
+      )}
 
       {printSizePrompt}
     </div>

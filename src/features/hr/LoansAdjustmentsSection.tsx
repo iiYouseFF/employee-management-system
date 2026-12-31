@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react'
 import Modal from '@/shared/ui/Modal'
 import { MoneyText } from '@/shared/ui/MoneyText'
 import { getTodayISO } from '@/shared/lib/format'
-import type { AdjustmentKind } from './hr.types'
+import type { AdjustmentKind, EmployeeLoanRow } from './hr.types'
+import LoanEditModal from './LoanEditModal'
 import {
   useAddAdjustment,
   useCreateLoan,
@@ -35,6 +36,7 @@ export default function LoansAdjustmentsSection({
 
   const [empFilter, setEmpFilter] = useState('all')
   const [loanModalOpen, setLoanModalOpen] = useState(false)
+  const [editingLoan, setEditingLoan] = useState<EmployeeLoanRow | null>(null)
   const [adjModalOpen, setAdjModalOpen] = useState(false)
 
   // Loan form state
@@ -178,6 +180,7 @@ export default function LoansAdjustmentsSection({
                   <th>القسط الشهري</th>
                   <th>المتبقي</th>
                   <th>الحالة</th>
+                  <th>إجراءات</th>
                 </tr>
               </thead>
               <tbody>
@@ -206,6 +209,15 @@ export default function LoansAdjustmentsSection({
                       >
                         {loan.status === 'settled' ? 'مسددة' : 'نشطة'}
                       </span>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        onClick={() => setEditingLoan(loan)}
+                        className="app-btn app-btn-sm border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      >
+                        تعديل
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -318,6 +330,15 @@ export default function LoansAdjustmentsSection({
             </div>
           </form>
         </Modal>
+      )}
+
+      {editingLoan && (
+        <LoanEditModal
+          loan={editingLoan}
+          employeeName={empNameMap.get(editingLoan.employee_id) || 'موظف'}
+          onClose={() => setEditingLoan(null)}
+          showToast={showToast}
+        />
       )}
 
       {adjModalOpen && (
