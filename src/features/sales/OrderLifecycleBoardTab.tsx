@@ -38,6 +38,7 @@ import DeliveryOutcomeModal from '@/features/sales/DeliveryOutcomeModal'
 import MarketplaceOrderDetailsModal, {
   type MarketplaceOrderCustomerInfo,
 } from '@/features/sales/MarketplaceOrderDetailsModal'
+import PostDispatchInvoicePrintPrompt from '@/features/sales/PostDispatchInvoicePrintPrompt'
 import { printLoadingSheet, printSplitLoadingSheets, type LoadingSheetOrder } from '@/features/sales/loadingSheetPrint'
 import { printPickWaveSheet, type PickWaveSheetLine } from '@/features/sales/pickWaveSheetPrint'
 import { printReturnSettlement } from '@/features/sales/returnSettlementPrint'
@@ -194,6 +195,7 @@ export default function OrderLifecycleBoardTab({
   const [actorEmployeeId, setActorEmployeeId] = useState('')
   const [outcomeOrder, setOutcomeOrder] = useState<MarketplaceOrder | null>(null)
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null)
+  const [dispatchedOrders, setDispatchedOrders] = useState<MarketplaceOrder[] | null>(null)
   const [editingPhoneOrderId, setEditingPhoneOrderId] = useState<string | null>(null)
   const [editingPhoneDraft, setEditingPhoneDraft] = useState('')
   const [loadingOrderOverride, setLoadingOrderOverride] = useState<string[] | null>(null)
@@ -841,13 +843,15 @@ export default function OrderLifecycleBoardTab({
     }
     if ((overrideRows || selectedRows.length === 0)
       && !confirm(`بدء تسليم ${rows.length} طلب وخصم كمياتها من المخزون؟`)) return
-    const startedIds = new Set(rows.map((row) => row.id))
+    const dispatchedSnapshot = rows.slice()
+    const startedIds = new Set(dispatchedSnapshot.map((row) => row.id))
     startDelivery.mutate(
       { orderIds: [...startedIds], employeeId },
       {
         onSuccess: (count) => {
           showToast(`بدأ تسليم ${count} طلب — تم خصم الكميات من المخزون`)
           setSelected((prev) => prev.filter((id) => !startedIds.has(id)))
+          setDispatchedOrders(dispatchedSnapshot)
           if (!stayOnLoading) changeStage('delivery')
         },
         onError: (e) => showToast((e as Error).message),
@@ -1943,6 +1947,17 @@ export default function OrderLifecycleBoardTab({
           productById={productById}
           sequenceNo={detailOrder.stage === 'loading' ? loadingDisplaySequenceById.get(detailOrder.id) || null : null}
           onClose={() => setDetailOrderId(null)}
+        />
+      )}
+
+      {dispatchedOrders && (
+        <PostDispatchInvoicePrintPrompt
+          orders={dispatchedOrders}
+          companyName={companyName}
+          customerById={customerById}
+          productById={productById}
+          repName={repName}
+          onClose={() => setDispatchedOrders(null)}
         />
       )}
     </div>
