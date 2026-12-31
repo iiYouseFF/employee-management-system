@@ -184,6 +184,7 @@ export interface PayrollRegisterRow {
   lateDays: number
   sahraCount: number
   baseSalary: number
+  attendanceEarned?: number
   bonusesTotal: number
   deductionsTotal: number
   loanDeduction: number
@@ -207,6 +208,7 @@ export function buildPayrollRegisterHtml(input: PayrollRegisterInput): string {
       lateDays: sum.lateDays + Number(row.lateDays || 0),
       sahraCount: sum.sahraCount + Number(row.sahraCount || 0),
       baseSalary: sum.baseSalary + Number(row.baseSalary || 0),
+      attendanceEarned: sum.attendanceEarned + Number(row.attendanceEarned ?? row.baseSalary ?? 0),
       bonusesTotal: sum.bonusesTotal + Number(row.bonusesTotal || 0),
       deductionsTotal: sum.deductionsTotal + Number(row.deductionsTotal || 0),
       loanDeduction: sum.loanDeduction + Number(row.loanDeduction || 0),
@@ -214,7 +216,7 @@ export function buildPayrollRegisterHtml(input: PayrollRegisterInput): string {
     }),
     {
       presentDays: 0, absentDays: 0, lateDays: 0, sahraCount: 0,
-      baseSalary: 0, bonusesTotal: 0,
+      baseSalary: 0, attendanceEarned: 0, bonusesTotal: 0,
       deductionsTotal: 0, loanDeduction: 0, netSalary: 0,
     }
   )
@@ -233,6 +235,7 @@ export function buildPayrollRegisterHtml(input: PayrollRegisterInput): string {
               <th class="num">تأخير</th>
               <th class="num">سهرات</th>
               <th class="num">الأساسي</th>
+              <th class="num">مستحق الحضور</th>
               <th class="num">مكافآت</th>
               <th class="num">خصومات</th>
               <th class="num">سُلفة</th>
@@ -250,6 +253,7 @@ export function buildPayrollRegisterHtml(input: PayrollRegisterInput): string {
                 <td class="num">${esc(formatNumber(row.lateDays))}</td>
                 <td class="num">${esc(formatNumber(row.sahraCount))}</td>
                 <td class="num">${esc(money(row.baseSalary))}</td>
+                <td class="num">${esc(money(row.attendanceEarned ?? row.baseSalary))}</td>
                 <td class="num">${esc(money(row.bonusesTotal))}</td>
                 <td class="num">${esc(money(row.deductionsTotal))}</td>
                 <td class="num">${esc(money(row.loanDeduction))}</td>
@@ -266,6 +270,7 @@ export function buildPayrollRegisterHtml(input: PayrollRegisterInput): string {
               <td class="num">${esc(formatNumber(totals.lateDays))}</td>
               <td class="num">${esc(formatNumber(totals.sahraCount))}</td>
               <td class="num">${esc(money(totals.baseSalary))}</td>
+              <td class="num">${esc(money(totals.attendanceEarned))}</td>
               <td class="num">${esc(money(totals.bonusesTotal))}</td>
               <td class="num">${esc(money(totals.deductionsTotal))}</td>
               <td class="num">${esc(money(totals.loanDeduction))}</td>

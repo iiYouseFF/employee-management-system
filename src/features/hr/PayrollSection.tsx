@@ -9,6 +9,7 @@ import { printSalarySlip, shareSalarySlipWhatsApp } from '@/features/reporting/p
 import { printPayrollRegister } from '@/features/reporting/printableDocuments'
 import { useAuth } from '@/features/auth/useAuth'
 import type { MonthlyPayrollRow } from './hr.types'
+import { calcAttendanceEarned, calcDailyRate } from './hrAttendanceUtils'
 import { useMonthlyPayroll, useSettlePayroll } from './useHr'
 
 interface PayrollSectionProps {
@@ -41,6 +42,18 @@ export default function PayrollSection({ showToast, onSelectEmployee }: PayrollS
   const unpaidRows = useMemo(() => rows.filter((r) => !r.is_paid), [rows])
   const allPaid = rows.length > 0 && unpaidRows.length === 0
 
+  const totalBase = useMemo(
+    () => fromPiastres(rows.reduce((s, r) => s + toPiastres(r.base_salary), 0)),
+    [rows],
+  )
+  const totalEarned = useMemo(
+    () => fromPiastres(rows.reduce((s, r) => s + toPiastres(calcAttendanceEarned(r.base_salary, r.present_days)), 0)),
+    [rows],
+  )
+  const totalLoans = useMemo(
+    () => fromPiastres(rows.reduce((s, r) => s + toPiastres(r.suggested_loan_deduction), 0)),
+    [rows],
+  )
   const totalNet = useMemo(
     () => fromPiastres(rows.reduce((s, r) => s + Math.max(0, toPiastres(r.net_salary)), 0)),
     [rows],
@@ -62,6 +75,7 @@ export default function PayrollSection({ showToast, onSelectEmployee }: PayrollS
     lateDays: row.late_days,
     sahraCount: row.sahra_count,
     baseSalary: row.base_salary,
+    attendanceEarned: calcAttendanceEarned(row.base_salary, row.present_days),
     overtimeTotal: row.overtime_total,
     bonusesTotal: row.bonuses_total,
     deductionsTotal: row.deductions_total,
@@ -105,6 +119,7 @@ export default function PayrollSection({ showToast, onSelectEmployee }: PayrollS
           lateDays: Number(row.late_days || 0),
           sahraCount: Number(row.sahra_count || 0),
           baseSalary: Number(row.base_salary || 0),
+          attendanceEarned: calcAttendanceEarned(Number(row.base_salary || 0), Number(row.present_days || 0)),
           bonusesTotal: Number(row.bonuses_total || 0),
           deductionsTotal: Number(row.deductions_total || 0),
           loanDeduction: Number(row.suggested_loan_deduction || 0),
@@ -251,91 +266,134 @@ export default function PayrollSection({ showToast, onSelectEmployee }: PayrollS
       )}
 
       {!isLoading && !isError && rows.length > 0 && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-          <table className="app-table w-full text-xs">
-            <thead>
-              <tr>
-                <th>الموظف</th>
-                <th>حضور / غياب</th>
-                <th>السهرات</th>
-                <th>الراتب الأساسي</th>
-                <th>المكافآت</th>
-                <th>الخصومات</th>
-                <th>قسط السُلفة</th>
-                <th>صافي الراتب</th>
-                <th>حالة الصرف</th>
-                <th>قسيمة الراتب</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.employee_id}>
-                  <td>
-                    <button
-                      type="button"
-                      onClick={() => onSelectEmployee(row.employee_id)}
-                      className="font-extrabold text-[#1a4971] hover:underline text-start"
-                    >
-                      {row.full_name}
-                    </button>
-                    <div className="text-[11px] text-slate-500">{row.job_title}</div>
-                  </td>
-                  <td className="font-num tabular-nums">
-                    <span className="text-emerald-700 font-bold">{formatNumber(row.present_days)}</span>
-                    {' / '}
-                    <span className="text-rose-700 font-bold">{formatNumber(row.absent_days)}</span>
-                  </td>
-                  <td>
-                    {Number(row.sahra_count) > 0 ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-800 font-num tabular-nums">
-                        🌙 {formatNumber(row.sahra_count)} سهرة
-                      </span>
-                    ) : (
-                      <span className="text-slate-300">0</span>
-                    )}
-                  </td>
-                  <td><MoneyText amount={row.base_salary} /></td>
-                  <td className="text-emerald-700"><MoneyText amount={row.bonuses_total} /></td>
-                  <td className="text-rose-700"><MoneyText amount={row.deductions_total} /></td>
-                  <td className="text-amber-700"><MoneyText amount={row.suggested_loan_deduction} /></td>
-                  <td className="font-extrabold text-slate-900">
-                    <MoneyText amount={row.is_paid && row.paid_amount != null ? row.paid_amount : row.net_salary} />
-                  </td>
-                  <td>
-                    {row.is_paid ? (
-                      <span className="inline-flex flex-col rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                        <span>✓ تم الصرف</span>
-                        {row.paid_date && <span className="text-[10px] font-num">{row.paid_date}</span>}
-                      </span>
-                    ) : (
-                      <span className="inline-flex rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
-                        معلّق
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    {canPrint && (
-                      <div className="flex items-center gap-1.5">
+        <>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="text-[11px] font-bold text-slate-500">إجمالي الرواتب الأساسية</div>
+              <div className="text-base font-black text-slate-900"><MoneyText amount={totalBase} /></div>
+            </div>
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3">
+              <div className="text-[11px] font-bold text-sky-800">المستحق عن الحضور</div>
+              <div className="text-base font-black text-sky-900"><MoneyText amount={totalEarned} /></div>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3">
+              <div className="text-[11px] font-bold text-amber-800">إجمالي أقساط السُلف</div>
+              <div className="text-base font-black text-amber-900"><MoneyText amount={totalLoans} /></div>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+              <div className="text-[11px] font-bold text-emerald-800">إجمالي صافي الرواتب</div>
+              <div className="text-base font-black text-emerald-900"><MoneyText amount={totalNet} /></div>
+            </div>
+          </div>
+
+          <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-semibold text-slate-600">
+            طريقة الحساب: <span className="text-slate-900">(الراتب الأساسي ÷ 30) × أيام الحضور</span> (تشمل أيام الجمعة التلقائية) + المكافآت − الخصومات − قسط السُلفة.
+          </p>
+
+          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+            <table className="app-table w-full text-xs">
+              <thead>
+                <tr>
+                  <th>الموظف</th>
+                  <th>حضور / غياب</th>
+                  <th>السهرات</th>
+                  <th>الراتب الأساسي</th>
+                  <th>المستحق عن الحضور</th>
+                  <th>المكافآت</th>
+                  <th>الخصومات</th>
+                  <th>قسط السُلفة</th>
+                  <th>إجمالي الراتب (الصافي)</th>
+                  <th>حالة الصرف</th>
+                  <th>قسيمة الراتب</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => {
+                  const dailyRate = calcDailyRate(row.base_salary)
+                  const attendanceEarned = calcAttendanceEarned(row.base_salary, row.present_days)
+                  const displayedNet = row.is_paid && row.paid_amount != null ? row.paid_amount : row.net_salary
+                  const isNegativeNet = !row.is_paid && toPiastres(row.net_salary) < 0
+                  return (
+                    <tr key={row.employee_id}>
+                      <td>
                         <button
                           type="button"
-                          onClick={() => void handlePrintSlip(row)}
-                          className="app-btn app-btn-sm border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                          onClick={() => onSelectEmployee(row.employee_id)}
+                          className="font-extrabold text-[#1a4971] hover:underline text-start"
                         >
-                          طباعة
+                          {row.full_name}
                         </button>
-                        <WhatsAppShareButton
-                          loading={sharingId === row.employee_id}
-                          onClick={() => void handleShareSlip(row)}
-                          label="واتساب"
-                        />
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                        <div className="text-[11px] text-slate-500">{row.job_title}</div>
+                      </td>
+                      <td className="font-num tabular-nums">
+                        <span className="text-emerald-700 font-bold">{formatNumber(row.present_days)}</span>
+                        {' / '}
+                        <span className="text-rose-700 font-bold">{formatNumber(row.absent_days)}</span>
+                      </td>
+                      <td>
+                        {Number(row.sahra_count) > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-800 font-num tabular-nums">
+                            🌙 {formatNumber(row.sahra_count)} سهرة
+                          </span>
+                        ) : (
+                          <span className="text-slate-300">0</span>
+                        )}
+                      </td>
+                      <td>
+                        <div><MoneyText amount={row.base_salary} /></div>
+                        <div className="text-[10px] text-slate-400">
+                          اليوم: <MoneyText amount={dailyRate} />
+                        </div>
+                      </td>
+                      <td className="font-bold text-sky-800">
+                        <MoneyText amount={attendanceEarned} />
+                      </td>
+                      <td className="text-emerald-700"><MoneyText amount={row.bonuses_total} /></td>
+                      <td className="text-rose-700"><MoneyText amount={row.deductions_total} /></td>
+                      <td className="text-amber-700"><MoneyText amount={row.suggested_loan_deduction} /></td>
+                      <td className={`font-extrabold ${isNegativeNet ? 'text-rose-700' : 'text-slate-900'}`}>
+                        <div><MoneyText amount={displayedNet} /></div>
+                        {isNegativeNet && (
+                          <div className="text-[10px] font-semibold text-rose-600">السُلفة أكبر من المستحق</div>
+                        )}
+                      </td>
+                      <td>
+                        {row.is_paid ? (
+                          <span className="inline-flex flex-col rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                            <span>✓ تم الصرف</span>
+                            {row.paid_date && <span className="text-[10px] font-num">{row.paid_date}</span>}
+                          </span>
+                        ) : (
+                          <span className="inline-flex rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                            معلّق
+                          </span>
+                        )}
+                      </td>
+                      <td>
+                        {canPrint && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handlePrintSlip(row)}
+                              className="app-btn app-btn-sm border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            >
+                              طباعة
+                            </button>
+                            <WhatsAppShareButton
+                              loading={sharingId === row.employee_id}
+                              onClick={() => void handleShareSlip(row)}
+                              label="واتساب"
+                            />
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
       {printSizePrompt}
     </div>

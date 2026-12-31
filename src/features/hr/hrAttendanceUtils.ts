@@ -1,5 +1,16 @@
-import { getTodayISO } from '@/shared/lib/format'
+import { fromPiastres, getTodayISO, toPiastres } from '@/shared/lib/format'
 import type { AttendanceLogRow, EmployeeRow } from './hr.types'
+
+/** Daily rate based on a 30-day payroll month. */
+export function calcDailyRate(baseSalary: number): number {
+  return fromPiastres(Math.round(toPiastres(baseSalary) / 30))
+}
+
+/** Attendance-earned salary: ROUND((base_salary / 30) * present_days, 2). */
+export function calcAttendanceEarned(baseSalary: number, presentDays: number): number {
+  const days = Math.max(0, Number(presentDays) || 0)
+  return fromPiastres(Math.round((toPiastres(baseSalary) * days) / 30))
+}
 
 function parseLocalISO(iso: string): Date | null {
   const parts = iso.slice(0, 10).split('-').map(Number)

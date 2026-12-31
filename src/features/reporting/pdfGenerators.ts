@@ -1372,6 +1372,7 @@ export interface SalarySlipPdfInput {
   totalOvertimeHours?: number
   sahraCount?: number
   baseSalary: number
+  attendanceEarned?: number
   overtimeTotal: number
   bonusesTotal: number
   deductionsTotal: number
@@ -1395,6 +1396,7 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
     sahraCount,
     totalOvertimeHours = 0,
     baseSalary,
+    attendanceEarned,
     overtimeTotal,
     bonusesTotal,
     deductionsTotal,
@@ -1441,6 +1443,7 @@ export function buildSalarySlipHtml(input: SalarySlipPdfInput): string {
           </thead>
           <tbody>
             <tr><td>الراتب الأساسي</td><td class="num">${esc(formatNumber(baseSalary))} ج.م</td></tr>
+            ${attendanceEarned != null ? `<tr><td>المستحق عن الحضور (${esc(formatNumber(presentDays))} يوم من 30)</td><td class="num">${esc(formatNumber(attendanceEarned))} ج.م</td></tr>` : ''}
             ${overtimeTotal > 0 ? `<tr><td>تسوية إضافي سابقة</td><td class="num">+ ${esc(formatNumber(overtimeTotal))} ج.م</td></tr>` : ''}
             <tr><td>المكافآت</td><td class="num">+ ${esc(formatNumber(bonusesTotal))} ج.م</td></tr>
             <tr><td>الخصومات</td><td class="num">- ${esc(formatNumber(deductionsTotal))} ج.م</td></tr>
