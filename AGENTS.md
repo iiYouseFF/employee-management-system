@@ -31,7 +31,7 @@ src/features/*    auth, sales, customers, payments, suppliers, products,
                   reps, settings, audit — each with hooks/components/pages
 src/shared/       ui, hooks, lib (supabase client, formatting), types
 src/styles/       global CSS
-supabase/migrations/  0001–0069 applied (some NNNN prefixes shared; next is 0070 — see docs/KNOWN_ISSUES.md)
+supabase/migrations/  0001–0073 applied (some NNNN prefixes shared; next is 0074 — see docs/KNOWN_ISSUES.md)
 docs/             architecture, accounting model, known issues, workflows
 ```
 

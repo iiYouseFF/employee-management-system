@@ -733,7 +733,7 @@ src/
 ## 7. Deployment & Operational Lifecycle
 
 - **Hosting Environment:** Optimized for Vercel Static Hosting with automated build pipeline (`npm run build`).
-- **Database Migrations:** Version-controlled sequential SQL migrations stored under `supabase/migrations/` (`0001` through `0069` applied remotely; some local numeric prefixes are shared by two applied files — see `docs/KNOWN_ISSUES.md` for the authoritative remote version/name mapping; next free number `0070`; versions `0004`–`0006` were skipped historically; local `0038` is recorded as applied via `0043` and must never be force-applied).
+- **Database Migrations:** Version-controlled sequential SQL migrations stored under `supabase/migrations/` (`0001` through `0073` applied remotely; some local numeric prefixes are shared by two applied files — see `docs/KNOWN_ISSUES.md` for the authoritative remote version/name mapping; next free number `0074`; versions `0004`–`0006` were skipped historically; local `0038` is recorded as applied via `0043` and must never be force-applied).
 - **Type Generation:** Continuous alignment with the database schema through the Supabase CLI (`supabase gen types typescript`).
 
 ---

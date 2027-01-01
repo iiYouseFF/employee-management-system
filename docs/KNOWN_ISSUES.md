@@ -3,7 +3,7 @@
 > Produced during the architecture review / cleanup. These are **findings and recommendations**,
 > not changes applied to already-run migrations or live data. Items are ordered by priority.
 
-## 1. Database defects (fix in a NEW additive migration — `0070_…` or later, never edit applied files)
+## 1. Database defects (fix in a NEW additive migration — `0074_…` or later, never edit applied files)
 
 **Status (2026-12-28):** migrations through `0068_seven_stage_wave_trip_handover_workflow` are applied on the
 remote project (`pswyzpadnicjwdqgwwtd`). The four lifecycle SQL files were restored to the repo as
@@ -62,7 +62,12 @@ two applied local files use `0069_` (`0069_marketplace_loading_sequence.sql` and
 name. Neither file was edited or renamed after apply. They touch disjoint objects
 (`marketplace_orders` / `reorder_loading_orders` vs `reps` / `employees` / staff triggers /
 `save_employee_profile` / `validate_marketplace_employee` grants), so fresh-replay order between them
-does not change the end state. **The next free local/remote migration number is `0070`.** Never
+does not change the end state. Subsequently applied on `pswyzpadnicjwdqgwwtd` (remote timestamp
+versions): `0070_skip_low_stock_on_start_delivery` (`20261230124959`),
+`0072_payroll_attendance_based_salary` (`20261231110047`),
+`0071_platform_sales_settings` (`20261231121549`), and `merge_duplicate_employees`
+(`20270101203821`, local file `0073_merge_duplicate_employees.sql`).
+**The next free local/remote migration number is `0074`.** Never
 force-apply local `0038_hr_attendance_loans_payroll.sql` (its remote history row exists via `0043`
 without its backfill; force-applying would re-seed HR rows). `docs/KNOWN_ISSUES.md` is the source of
 truth for remote migration mapping.
@@ -95,13 +100,13 @@ truth for remote migration mapping.
    `user_roles.is_active` for `role = 'sales_rep'`. **Owner decision needed:** either (a) it is
    intentionally a manager login → keep role and unlink from the rep card, or (b) it should be a sales
    rep → run a separate approved `migration` to set `user_roles.role = 'sales_rep'`. Never auto-change.
-2. **Two duplicate-person pairs with overlapping attendance (must not be auto-merged in SQL).**
-   Each pair is an unlinked HR `employees` row and a separate rep-linked `employees` row for the same
-   person, both carrying `attendance_logs` rows on overlapping dates (`UNIQUE(employee_id, work_date)`
-   means re-pointing attendance directly would violate unique keys on those overlapping days; loans on
-   Pair B reference `employees(id)` with `ON DELETE RESTRICT`, and six `marketplace_*.*_employee_id`
-   columns reference `employees(id)` with `ON DELETE SET NULL`). Reconcile only through explicit
-   manager-chosen Phase 2 UI actions (or a dedicated approved data-fix migration after owner review):
+2. ~~**Duplicate-person pairs with overlapping attendance (must not be auto-merged in SQL).**~~
+   **Resolved by `0073_merge_duplicate_employees.sql` (applied `20270101203821` as
+   `merge_duplicate_employees`; see subsection below).** Historical detail retained for audit:
+   each pair was an unlinked HR `employees` row and a separate rep-linked `employees` row for the same
+   person (`UNIQUE(employee_id, work_date)` on overlapping dates; `employee_loans.employee_id` and
+   `employee_payroll_payouts.employee_id` are `ON DELETE RESTRICT`; six `marketplace_*.*_employee_id`
+   columns are `ON DELETE SET NULL`):
    - **Pair A (same phone `01272778251`):** unlinked HR employee
      `6bdbf2fd-9fc5-4c8c-b237-5880ed666709` («عبده الله», `job_title = 'مندوب الابليكشين'`,
      `base_salary = 7500`, 27 attendance rows `2026-11-30`..`2026-12-29`, 0 loans) ↔ linked employee
@@ -121,6 +126,73 @@ truth for remote migration mapping.
      **deliberately did not guess salaries** (`overtime_hourly_rate` is `0` on all rows). Managers must
      enter salaries explicitly. `save_employee_profile` refuses linking to an already-linked `reps` row
      or unlinking an already-linked employee (`p_is_sales_rep = false`), preventing new accidental splits.
+
+### Duplicate employee merge & one-record-per-person (`0073`, applied 2027-01-01)
+
+`supabase/migrations/0073_merge_duplicate_employees.sql` (remote `version = 20270101203821`,
+`name = merge_duplicate_employees`) resolved all 5 duplicate employee pairs found after `0069`
+(24 `employees` rows for 19 people → **19 rows, one per person**). Root cause: `RepModal` / `useReps`
+created reps without a "link existing employee" option, so `trg_sync_rep_to_employee` inserted a
+second `employees` row with `base_salary = 0`.
+
+Canonical row for each pair = the rep-linked employee (preserving `rep_id`, Auth/customer/invoice/
+marketplace links). Chosen HR metadata was copied onto the canonical row, then `employee_loans`,
+`employee_adjustments` and `marketplace_*.*_employee_id` references were re-pointed, non-overlapping
+`attendance_logs` were moved (`ON CONFLICT (employee_id, work_date) DO NOTHING`), redundant Dec-2026
+`0.00` payouts were removed (non-zero payout kept on canonical), and the 5 unlinked duplicates were
+deleted. Pairs (`canonical ← deleted duplicate`):
+
+| Canonical (rep-linked) | Deleted duplicate | Final name / role |
+|---|---|---|
+| `18968e6a-733d-4d34-bb02-dba6c5337a02` | `293a4926-937d-4c16-9cac-53a1bb678e50` | ادهم مجدى — مندوب, 7500.00 |
+| `29cb7447-cdd7-4278-a8f8-b12f69e3bbb1` | `9e2b8a92-f8d3-483d-b0a4-99e60e74ff1c` | حبيشه — سائق ومندوب توصيل (التشغيل), 7500.00 |
+| `c744c31f-cb41-4bff-9f36-da0d6600e63e` | `0662c1c5-fd34-4fa5-961d-1ced44220829` | محمد احمد دبشه — عامل مخزن ومندوب توصيل (المخزن), 6500.00; 6 loans re-pointed |
+| `dc9fd08b-cd42-48bd-a02b-f112fdb0eec6` | `6bdbf2fd-9fc5-4c8c-b237-5880ed666709` | عبدالله محمد — مندوب الابليكشين, 7500.00 |
+| `7f109439-7089-4007-bcef-02cc8310a551` | `1e48af3c-cf56-4527-9944-87672828d166` | عمرو احمد — مندوب مبيعات, 7000.00 |
+
+Role model: one person = one `employees` row (optionally linked to one `reps` row). Sales capability
+comes from the rep/login/permissions; delivery capability comes from
+`platform_delivery_rep_settings.is_delivery_enabled` — a person can be both. Both target delivery reps
+(`ae7a5685-c657-4f1c-8f30-bbd5fcf3f7a7`, `89ae8a61-6d72-4c3b-ac34-b89545962a10`) were confirmed
+delivery-enabled. `0073` also cleared the bogus `phone = 'محمد شريف'` on «محمد شريف» and added the
+partial unique index `idx_employees_owner_phone_digits_active` on normalized active phone digits.
+Post-apply verification: 19 employees (8 rep-linked, all under the single tenant
+`3a80520e-8243-4ac5-90dd-b21d7d067d48`), Dec-2026 payroll still 19 payout rows totalling `49095.33`
+(18 rows on expense `b3e23e55-d74b-4114-93f2-4f1e40b70f93` totalling `49095.33`, plus one
+pre-existing `0.00` row with `expense_id = NULL`), and zero orphan refs to deleted IDs across
+`employee_loans`, `employee_adjustments`, `attendance_logs`, `employee_payroll_payouts`, and all six
+`marketplace_*.*_employee_id` FK columns. Transaction assertions roll back the whole migration on
+any assertion mismatch; idempotent guard skips the data merge if duplicates are already gone.
+Rollback requires a new migration (drop the phone index; merged employee rows cannot be reconstructed
+by SQL — restore from backup).
+
+**Post-apply `reviewer` notes on `0073` (PASS WITH NOTES, 0 blockers; latent risks in an applied
+file — never edit `0073`, route any hardening to a new `0074` additive migration):**
+1. **Unscoped name-based phone cleanup (`0073:391-394`).** `UPDATE employees SET phone = NULL WHERE
+   full_name = 'محمد شريف' AND phone = 'محمد شريف'` has no `owner_id`/ID predicate and sits outside
+   the duplicate guard. Safe on today's single-tenant DB, but on a replay against another tenant it
+   would null that tenant's matching phone (and via `trg_sync_employee_to_rep`, the linked rep phone).
+   Future name-based data fixes must scope by `owner_id`.
+2. **Overlapping attendance conflict fields not asserted (`0073:273-284`).** `ON CONFLICT ... DO
+   NOTHING` dropped duplicate-date rows without comparing `check_in_time`/`check_out_time`/
+   `overtime_hours`/`late_minutes`/`notes` (`late_minutes` feeds `monthly_payroll_summary_v2`). The
+   migration header's "only `2026-12-31` overlaps" refers to *differing* values; the historical audit
+   above records 19 and 22 overlapping dates for Pairs A and B. Future merge migrations should assert
+   zero conflicting payroll-relevant fields before discarding rows.
+3. **Global assertions & no canonical/duplicate owner equality check (`0073:86-89, 170-175, 320-323,
+   347-355`).** Employee count and Dec-2026 payout totals are computed across all `owner_id`s, so
+   adding any employee or second tenant before running this file would abort the merge; the loop never
+   asserts `v_canonical.owner_id = v_dup.owner_id`. Scope assertions/pair checks by `owner_id` in
+   future data-fix migrations.
+4. **CASCADE / SET NULL dependents omitted from assertions (`0073:177-208, 325-344`).** All ten
+   employee FKs were re-pointed (verified zero orphans post-apply), but the in-transaction assertions
+   cover only loans/payouts/attendance; `employee_adjustments` (`ON DELETE CASCADE`) and the six
+   `marketplace_*` columns (`ON DELETE SET NULL`) would fail silently if missed. Historical
+   `audit_logs` JSONB snapshots still mention deleted employee UUIDs (immutable log entries).
+5. **Index expression nit (`0073:401-404`).** The key uses bare `regexp_replace(phone, ...)` while
+   the `WHERE` clause uses `coalesce(phone, '')`; safe today but use `coalesce` consistently in
+   future indexes. Two active employees with identical normalized phone digits now raise `23505`;
+   ensure HR/rep save paths surface that error cleanly.
 
 ### Post-apply `reviewer` follow-ups on `0069` / `manage-staff-auth` v2 (non-blocking for Phase 1; must be routed before Phase 2 ships)
 
