@@ -19,6 +19,10 @@ import {
   type SoldUnitType,
   type SourceApp,
 } from '@/features/sales/marketplaceImport'
+import {
+  useDeliveryRepOptions,
+  type RepBasic,
+} from '@/features/sales/usePlatformSettings'
 
 const EMPTY_ORDER_KEYS: ReadonlySet<string> = new Set<string>()
 
@@ -234,7 +238,7 @@ export default function OrderDocumentImportModal({
 }: {
   customers: CustomerLike[]
   products: Product[]
-  reps: { id: string; name: string }[]
+  reps: RepBasic[]
   defaultRepId?: string
   initialPlatform?: SourceApp
   initialType?: InvoiceType
@@ -253,7 +257,7 @@ export default function OrderDocumentImportModal({
   const [orders, setOrders] = useState<OrderResolution[]>([])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [posting, setPosting] = useState(false)
-  const [bulkRepId, setBulkRepId] = useState(defaultRepId || '')
+  const [bulkRepId, setBulkRepId] = useState('')
   const [progress, setProgress] = useState({ done: 0, total: 0 })
   const [result, setResult] = useState<{ saved: number; failed: number; errors: { externalOrderId: string; message: string }[] } | null>(null)
   const [aliasError, setAliasError] = useState('')
@@ -269,6 +273,53 @@ export default function OrderDocumentImportModal({
   const upsertCustomer = useUpsertCustomer()
   const queryClient = useQueryClient()
   const {
+    deliveryReps,
+    deliveryRepIds,
+    defaultDeliveryRepId,
+    isLoading: deliveryRepsLoading,
+    isError: deliveryRepsError,
+  } = useDeliveryRepOptions(
+    reps,
+    platform === 'other' ? 'all' : platform,
+    defaultRepId
+  )
+  const repSelectDisabled = deliveryRepsLoading || deliveryRepsError
+  // Keep the current default available to async handlers that outlive the render
+  // they started in (e.g. AI extraction awaiting a network call).
+  const defaultDeliveryRepIdRef = useRef(defaultDeliveryRepId)
+  useEffect(() => {
+    defaultDeliveryRepIdRef.current = defaultDeliveryRepId
+  }, [defaultDeliveryRepId])
+  // Track which order keys the user explicitly chose/cleared a rep for
+  const userTouchedRepKeysRef = useRef<Set<string>>(new Set())
+  const markRepTouched = (orderKey: string) => {
+    userTouchedRepKeysRef.current.add(orderKey)
+  }
+
+  // Reconcile order.repId against the now-loaded delivery rep options
+  useEffect(() => {
+    setOrders((prev) =>
+      prev.map((o) => {
+        if (o.repId && !deliveryRepIds.has(o.repId) && !userTouchedRepKeysRef.current.has(o.key)) {
+          return { ...o, repId: '' }
+        }
+        return o
+      })
+    )
+    if (defaultDeliveryRepId) {
+      const def = defaultDeliveryRepId
+      setOrders((prev) =>
+        prev.map((o) => {
+          if (!o.repId && !userTouchedRepKeysRef.current.has(o.key)) {
+            return { ...o, repId: def }
+          }
+          return o
+        })
+      )
+    }
+  }, [deliveryRepIds, defaultDeliveryRepId])
+
+  const {
     data: existingOrderKeys = EMPTY_ORDER_KEYS,
     isLoading: keysLoading,
     isError: keysError,
@@ -281,6 +332,7 @@ export default function OrderDocumentImportModal({
   }, [products])
 
   const productOptions = useMemo(() => toSearchableOptions(products), [products])
+  const deliveryRepOptions = useMemo(() => toSearchableOptions(deliveryReps), [deliveryReps])
 
   const addFiles = useCallback(async (incoming: File[]) => {
     setParseError('')
@@ -370,11 +422,15 @@ export default function OrderDocumentImportModal({
 
   const patchOrder = (orderKey: string, patch: Partial<OrderResolution>) => {
     setOrders((prev) => prev.map((o) => (o.key === orderKey ? { ...o, ...patch } : o)))
+    // Only an explicit rep change should protect this order from reconciliation.
+    if ('repId' in patch) markRepTouched(orderKey)
   }
 
   const applyRepToAllOrders = (repId: string) => {
     setBulkRepId(repId)
-    if (!repId) return
+    for (const o of orders) {
+      if (!isDuplicateNow(o)) markRepTouched(o.key)
+    }
     setOrders((prev) => prev.map((o) => (isDuplicateNow(o) ? o : { ...o, repId })))
   }
 
@@ -398,8 +454,14 @@ export default function OrderDocumentImportModal({
     [existingOrderKeys, platform]
   )
 
+  const hasValidDeliveryRep = useCallback(
+    (o: OrderResolution) => !!o.repId && deliveryRepIds.has(o.repId),
+    [deliveryRepIds]
+  )
+
   const resolveOrders = (extracted: ExtractedOrder[]) => {
-    const fallbackRep = defaultRepId || ''
+    // Use the ref so async flows (AI extraction awaiting network) see the latest default.
+    const fallbackRep = defaultDeliveryRepIdRef.current || ''
     const stamp = Date.now().toString(36).toUpperCase()
     const resolved: OrderResolution[] = extracted.map((order, idx) => {
       const externalOrderId = (order.external_order_id || '').trim() || `IMG-${stamp}-${idx + 1}`
@@ -500,7 +562,7 @@ export default function OrderDocumentImportModal({
     }
   }
 
-  const summary = useMemo(() => {
+  const summary = (() => {
     let ready = 0
     let needsMapping = 0
     let invalid = 0
@@ -512,10 +574,10 @@ export default function OrderDocumentImportModal({
       const valuesValid = orderValuesValid(o)
       if (!allMapped) needsMapping += 1
       else if (!valuesValid) invalid += 1
-      if (o.include && allMapped && valuesValid && customerReady && o.repId) ready += 1
+      if (o.include && allMapped && valuesValid && customerReady && hasValidDeliveryRep(o)) ready += 1
     }
     return { total: orders.length, ready, needsMapping, invalid, duplicate }
-  }, [orders, isDuplicateNow, orderValuesValid])
+  })()
 
   const readyOrders = orders.filter((o) =>
     !isDuplicateNow(o) &&
@@ -524,7 +586,7 @@ export default function OrderDocumentImportModal({
     o.lines.every((l) => l.productId) &&
     orderValuesValid(o) &&
     (o.customerId || (o.autoCreateCustomer && !!(o.customerName || o.phone))) &&
-    o.repId
+    hasValidDeliveryRep(o)
   )
 
   const orderTotal = (o: OrderResolution) =>
@@ -541,7 +603,8 @@ export default function OrderDocumentImportModal({
   }
 
   const postBatch = async () => {
-    if (posting || keysLoading || keysError || readyOrders.length === 0) return
+    // Never post while delivery-rep settings are loading/errored (prevents non-delivery rep prefill).
+    if (posting || keysLoading || keysError || deliveryRepsLoading || deliveryRepsError || readyOrders.length === 0) return
     await queryClient.refetchQueries({ queryKey: ['imported-external-order-keys'] })
     const freshKeys = queryClient.getQueryData<Set<string>>(['imported-external-order-keys']) || existingOrderKeys
     const nowDuplicate = readyOrders.filter((o) => freshKeys.has(`${platform}:${o.externalOrderId}`))
@@ -715,6 +778,10 @@ export default function OrderDocumentImportModal({
     setResult({ saved, failed, errors })
     setStep(3)
     if (saved > 0) {
+      // Refresh the lifecycle board and the duplicate-key set immediately so
+      // newly posted orders appear and a same-session re-upload is flagged.
+      void queryClient.invalidateQueries({ queryKey: ['marketplace-orders'] })
+      void queryClient.invalidateQueries({ queryKey: ['imported-external-order-keys'] })
       onSaved(directPost && allowDirectPost
         ? `تم استيراد ${saved} فاتورة${failed ? ` — فشل ${failed}` : ''}`
         : `تم إرسال ${saved} طلب إلى مرحلة التأكيد${failed ? ` — فشل ${failed}` : ''}`)
@@ -772,16 +839,20 @@ export default function OrderDocumentImportModal({
               <button type="button" onClick={() => setStep(1)} disabled={posting} className="app-btn app-btn-ghost px-4 text-xs">رجوع</button>
             )}
             {step === 2 && (
-              <button type="button" onClick={postBatch} disabled={posting || keysLoading || keysError || readyOrders.length === 0} className="app-btn app-btn-primary px-5 text-xs font-bold">
+              <button type="button" onClick={postBatch} disabled={posting || keysLoading || keysError || deliveryRepsLoading || deliveryRepsError || readyOrders.length === 0} className="app-btn app-btn-primary px-5 text-xs font-bold">
                 {posting
                   ? `جاري حفظ ${progress.done} / ${progress.total}...`
                   : keysLoading
                     ? 'جاري فحص الطلبات المستوردة...'
                     : keysError
                       ? 'تعذّر فحص الطلبات المستوردة'
-                      : directPost && allowDirectPost
-                        ? `ترحيل مباشر كفواتير (${readyOrders.length})`
-                        : `إرسال لدورة الطلبات (${readyOrders.length})`}
+                      : deliveryRepsLoading
+                        ? 'جاري تحميل مندوبي التوصيل...'
+                        : deliveryRepsError
+                          ? 'تعذّر تحميل مندوبي التوصيل'
+                          : directPost && allowDirectPost
+                            ? `ترحيل مباشر كفواتير (${readyOrders.length})`
+                            : `إرسال لدورة الطلبات (${readyOrders.length})`}
               </button>
             )}
           </div>
@@ -904,18 +975,25 @@ export default function OrderDocumentImportModal({
             ))}
           </div>
 
-          {orders.some((o) => !isDuplicateNow(o) && !o.repId) && (
+          {deliveryRepsError && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-xs font-bold text-rose-800">
+              تعذّر تحميل مندوبي التوصيل — أعد المحاولة لاحقاً قبل حفظ الطلبات.
+            </div>
+          )}
+
+          {orders.some((o) => !isDuplicateNow(o) && !hasValidDeliveryRep(o)) && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5">
               <span className="text-xs font-bold text-amber-900">
-                توجد طلبات بدون مندوب — اختر مندوباً لتطبيقه على جميع الطلبات غير المكررة:
+                توجد طلبات بدون مندوب توصيل — اختر مندوب التوصيل لتطبيقه على جميع الطلبات غير المكررة:
               </span>
               <div className="w-full sm:w-64">
                 <SearchableSelect
-                  options={toSearchableOptions(reps)}
+                  options={deliveryRepOptions}
                   value={bulkRepId}
                   onChange={applyRepToAllOrders}
-                  placeholder="تعيين مندوب للجميع..."
-                  searchPlaceholder="ابحث عن مندوب..."
+                  disabled={repSelectDisabled}
+                  placeholder="تعيين مندوب توصيل للجميع..."
+                  searchPlaceholder="ابحث عن مندوب توصيل..."
                 />
               </div>
             </div>
@@ -948,7 +1026,7 @@ export default function OrderDocumentImportModal({
                         {!dup && order.lines.length === 0 && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">بدون أصناف</span>}
                         {!order.lines.every((l) => l.productId) && !dup && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-bold">يحتاج ربط صنف</span>}
                         {!dup && order.lines.length > 0 && order.lines.every((l) => l.productId) && !orderValuesValid(order) && <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 border border-rose-200 text-[10px] font-bold">بيانات غير صالحة</span>}
-                        {!dup && !order.repId && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">بدون مندوب</span>}
+                        {!dup && !hasValidDeliveryRep(order) && <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-bold">بدون مندوب توصيل</span>}
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="text-[11px] text-slate-400 font-mono" dir="ltr">{order.date}</span>
@@ -978,8 +1056,8 @@ export default function OrderDocumentImportModal({
                             )}
                           </div>
                           <div>
-                            <label className="block text-[11px] font-bold text-slate-600 mb-1">المندوب</label>
-                            <SearchableSelect options={toSearchableOptions(reps)} value={order.repId} onChange={(id) => patchOrder(order.key, { repId: id })} placeholder="اختر المندوب" searchPlaceholder="ابحث عن مندوب..." />
+                            <label className="block text-[11px] font-bold text-slate-600 mb-1">مندوب التوصيل</label>
+                            <SearchableSelect options={deliveryRepOptions} value={order.repId} onChange={(id) => patchOrder(order.key, { repId: id })} disabled={repSelectDisabled} placeholder="اختر مندوب التوصيل" searchPlaceholder="ابحث عن مندوب توصيل..." />
                           </div>
                           <div>
                             <label className="block text-[11px] font-bold text-slate-600 mb-1">الخصم (ج.م)</label>

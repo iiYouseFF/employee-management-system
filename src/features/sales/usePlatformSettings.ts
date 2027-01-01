@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/shared/lib/supabase'
 import { getTenantId } from '@/shared/lib/tenant'
@@ -327,4 +328,40 @@ export function useUpdateAppPlatformControls() {
       queryClient.invalidateQueries({ queryKey: ['audit_logs'] })
     },
   })
+}
+
+/**
+ * Active, delivery-enabled reps for platform invoice assignment.
+ * Platform invoices carry a delivery rep (car), never a sales rep.
+ */
+export function useDeliveryRepOptions(
+  reps: readonly RepBasic[],
+  platformFilter: PlatformFilter = 'all',
+  preferredRepId?: string
+) {
+  const { data: deliveryRepSettings = [], isLoading: settingsLoading, isError: settingsError } = usePlatformDeliveryRepSettings()
+  const { data: platformSettings, isLoading: platformSettingsLoading, isError: platformSettingsError } = usePlatformSalesSettings()
+
+  // Only compute deliveryReps when both settings queries have loaded successfully.
+  // While loading, return empty lists and '' default so no non-delivery rep can be selected.
+  const deliveryReps = useMemo(() => {
+    if (settingsLoading || platformSettingsLoading) return []
+    if (settingsError || platformSettingsError) return []
+    return resolveDeliveryReps([...reps], deliveryRepSettings, { platformFilter })
+  }, [reps, deliveryRepSettings, platformFilter, settingsLoading, platformSettingsLoading, settingsError, platformSettingsError])
+  const deliveryRepIds = useMemo(() => new Set(deliveryReps.map((rep) => rep.id)), [deliveryReps])
+  const defaultDeliveryRepId = useMemo(() => {
+    if (settingsLoading || platformSettingsLoading) return ''
+    if (settingsError || platformSettingsError) return ''
+    const candidates = [platformSettings?.default_delivery_rep_id, preferredRepId]
+    return candidates.find((id) => id && deliveryRepIds.has(id)) || ''
+  }, [platformSettings, preferredRepId, deliveryRepIds, settingsLoading, platformSettingsLoading, settingsError, platformSettingsError])
+
+  return {
+    deliveryReps,
+    deliveryRepIds,
+    defaultDeliveryRepId,
+    isLoading: settingsLoading || platformSettingsLoading,
+    isError: settingsError || platformSettingsError,
+  }
 }
