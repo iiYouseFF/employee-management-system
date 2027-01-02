@@ -111,6 +111,10 @@ export interface MarketplaceOrder {
   last_actor_id?: string | null
   last_actor_employee_id?: string | null
   loading_sequence?: number | null
+  rescheduled_for?: string | null
+  reschedule_reason?: string | null
+  reschedule_count?: number | null
+  last_failed_delivery_at?: string | null
   lines: MarketplaceOrderLine[]
 }
 
@@ -462,6 +466,34 @@ export function useAssignOrderDriver() {
         .from('marketplace_orders')
         .update({ rep_id: repId })
         .eq('id', orderId)
+      rpcError(error)
+      return true
+    },
+    onSuccess: invalidate,
+  })
+}
+
+/** Failed delivery: return route stock and move the order back to loading, scheduled for a date. */
+export function useRescheduleMarketplaceOrder() {
+  const invalidate = useLifecycleInvalidator()
+  return useMutation({
+    mutationFn: async ({
+      orderId,
+      rescheduledFor,
+      reason = '',
+      employeeId,
+    }: {
+      orderId: string
+      rescheduledFor: string
+      reason?: string
+      employeeId?: string
+    }) => {
+      const { error } = await supabase.rpc('reschedule_marketplace_order', {
+        p_order_id: orderId,
+        p_rescheduled_for: rescheduledFor,
+        p_reason: reason,
+        p_employee_id: employeeId || undefined,
+      })
       rpcError(error)
       return true
     },

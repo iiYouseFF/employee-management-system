@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
+import Modal from '@/shared/ui/Modal'
 import PageHeader from '@/shared/ui/PageHeader'
 import ResponsiveDataView from '@/shared/ui/ResponsiveDataView'
-import { formatMoney, formatNumber } from '@/shared/lib/format'
+import { addDays, formatMoney, formatNumber, getTodayISO } from '@/shared/lib/format'
 import { supabase } from '@/shared/lib/supabase'
 import { useSettings } from '@/features/settings/useSettings'
 import { useProducts } from '@/features/products/useProducts'
@@ -30,6 +31,7 @@ import {
   useRecordMarketplaceOrderCall,
   useReorderLoadingOrders,
   useRepCustodyBalances,
+  useRescheduleMarketplaceOrder,
   useStartOrdersDelivery,
   type MarketplaceOrder,
   type OrderStageWithCancelled,
@@ -51,7 +53,9 @@ import {
   usePlatformSalesSettings,
 } from '@/features/sales/usePlatformSettings'
 
-const ALL_STAGES: OrderStageWithCancelled[] = [...ORDER_STAGES, CANCELLED_STAGE]
+const RESCHEDULED_TAB = 'rescheduled' as const
+type BoardTab = OrderStageWithCancelled | typeof RESCHEDULED_TAB
+const ALL_TABS: BoardTab[] = [...ORDER_STAGES, RESCHEDULED_TAB, CANCELLED_STAGE]
 
 const stageBadgeClass: Record<OrderStageWithCancelled, string> = {
   confirming: 'bg-amber-50 text-amber-800 border-amber-200',
@@ -185,15 +189,19 @@ export default function OrderLifecycleBoardTab({
   const quickUpdatePhone = useQuickUpdateCustomerPhone()
   const startDelivery = useStartOrdersDelivery()
   const recordOutcome = useRecordDeliveryOutcome()
+  const rescheduleOrderMutation = useRescheduleMarketplaceOrder()
   const postCustody = usePostCustodyOrders()
 
-  const [activeStage, setActiveStage] = useState<OrderStageWithCancelled>('confirming')
+  const [activeStage, setActiveStage] = useState<BoardTab>('confirming')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [selectedPrepId, setSelectedPrepId] = useState('')
   const [handoverRepId, setHandoverRepId] = useState(repFilter !== 'all' ? repFilter : '')
   const [actorEmployeeId, setActorEmployeeId] = useState('')
   const [outcomeOrder, setOutcomeOrder] = useState<MarketplaceOrder | null>(null)
+  const [rescheduleOrder, setRescheduleOrder] = useState<MarketplaceOrder | null>(null)
+  const [rescheduleDate, setRescheduleDate] = useState('')
+  const [rescheduleReason, setRescheduleReason] = useState('')
   const [detailOrderId, setDetailOrderId] = useState<string | null>(null)
   const [dispatchedOrders, setDispatchedOrders] = useState<MarketplaceOrder[] | null>(null)
   const [editingPhoneOrderId, setEditingPhoneOrderId] = useState<string | null>(null)
@@ -312,22 +320,28 @@ export default function OrderLifecycleBoardTab({
     [handovers]
   )
 
+  const today = getTodayISO()
+
   const scopedOrders = useMemo(
     () => orders.filter((order) => platformMatches(order.source_app, platformFilter)),
     [orders, platformFilter]
   )
 
   const counts = useMemo(() => {
-    const base: Record<OrderStageWithCancelled, number> = {
+    const base: Record<OrderStageWithCancelled, number> & { rescheduled: number } = {
       confirming: 0, preparing: 0, loading: 0, delivery: 0,
-      outcome: 0, in_custody: 0, posted: 0, cancelled: 0,
+      outcome: 0, in_custody: 0, posted: 0, cancelled: 0, rescheduled: 0,
     }
     for (const order of scopedOrders) {
       if (repFilter !== 'all' && order.rep_id !== repFilter) continue
+      if (order.stage === 'loading' && order.rescheduled_for && String(order.rescheduled_for) > today) {
+        base.rescheduled += 1
+        continue
+      }
       base[order.stage] = (base[order.stage] || 0) + 1
     }
     return base
-  }, [scopedOrders, repFilter])
+  }, [scopedOrders, repFilter, today])
 
   // Full ordered list of all loading orders (preserves persisted DB sequence
   // plus optimistic local reorder override).
@@ -355,8 +369,13 @@ export default function OrderLifecycleBoardTab({
   const stageRows = useMemo(() => {
     const needle = search.trim().toLowerCase()
     const filtered = scopedOrders.filter((order) => {
-      if (order.stage !== activeStage) return false
       if (repFilter !== 'all' && order.rep_id !== repFilter) return false
+      if (activeStage === RESCHEDULED_TAB) {
+        if (order.stage !== 'loading' || !order.rescheduled_for || String(order.rescheduled_for) <= today) return false
+      } else {
+        if (order.stage !== activeStage) return false
+        if (activeStage === 'loading' && order.rescheduled_for && String(order.rescheduled_for) > today) return false
+      }
       if (!needle) return true
       const haystack = [
         order.external_order_id,
@@ -366,18 +385,25 @@ export default function OrderLifecycleBoardTab({
         customerAddress(order.customer_id),
         repName(order.rep_id),
         order.call_note || '',
+        order.reschedule_reason || '',
+        order.rescheduled_for || '',
       ].join(' ').toLowerCase()
       return haystack.includes(needle)
     })
-    if (activeStage === 'loading') {
+    if (activeStage === 'loading' || activeStage === RESCHEDULED_TAB) {
       return filtered.slice().sort((a, b) => {
+        if (activeStage === RESCHEDULED_TAB) {
+          const da = a.rescheduled_for || ''
+          const db = b.rescheduled_for || ''
+          if (da !== db) return da.localeCompare(db)
+        }
         const seqA = loadingSequenceById.get(a.id) ?? Number.MAX_SAFE_INTEGER
         const seqB = loadingSequenceById.get(b.id) ?? Number.MAX_SAFE_INTEGER
         return seqA - seqB
       })
     }
     return filtered
-  }, [scopedOrders, activeStage, repFilter, search, customerName, customerPhone, customerAddress, repName, loadingSequenceById])
+  }, [scopedOrders, activeStage, repFilter, search, customerName, customerPhone, customerAddress, repName, loadingSequenceById, today])
 
   const selectedSet = useMemo(() => new Set(selected), [selected])
   const isSelected = (id: string) => selectedSet.has(id)
@@ -385,7 +411,7 @@ export default function OrderLifecycleBoardTab({
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
   const clearSelection = () => setSelected([])
-  const changeStage = (stage: OrderStageWithCancelled) => {
+  const changeStage = (stage: BoardTab) => {
     setActiveStage(stage)
     setEditingPhoneOrderId(null)
     clearSelection()
@@ -396,9 +422,10 @@ export default function OrderLifecycleBoardTab({
     [stageRows, selectedSet]
   )
   const actionRows = selectedRows.length > 0 ? selectedRows : stageRows
-  const actionable = activeStage !== 'posted'
-  const rowsClickable = activeStage === 'confirming' || activeStage === 'loading'
+  const actionable = activeStage !== 'posted' && activeStage !== RESCHEDULED_TAB
+  const rowsClickable = activeStage === 'confirming' || activeStage === 'loading' || activeStage === RESCHEDULED_TAB
   const isLoadingTab = activeStage === 'loading'
+  const isRescheduledTab = activeStage === RESCHEDULED_TAB
   const isConfirmingTab = activeStage === 'confirming'
   const splitActive = isLoadingTab && splitLoadingByRep
 
@@ -1121,6 +1148,20 @@ export default function OrderLifecycleBoardTab({
           }}
         >
           تسجيل النتيجة
+        </button>,
+        <button
+          key="reschedule"
+          type="button"
+          className="app-btn app-btn-sm app-btn-ghost text-amber-700 hover:bg-amber-50"
+          disabled={busy}
+          onClick={(e) => {
+            e.stopPropagation()
+            setRescheduleOrder(order)
+            setRescheduleDate(addDays(getTodayISO(), 1))
+            setRescheduleReason('')
+          }}
+        >
+          لم يُستلم – إعادة جدولة
         </button>
       )
     }
@@ -1354,8 +1395,9 @@ export default function OrderLifecycleBoardTab({
       )}
 
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-        {ALL_STAGES.map((stage, index) => {
+        {ALL_TABS.map((stage, index) => {
           const active = activeStage === stage
+          const isRescheduled = stage === RESCHEDULED_TAB
           return (
             <button
               key={stage}
@@ -1365,8 +1407,8 @@ export default function OrderLifecycleBoardTab({
                 active ? 'bg-[#1a4971] text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              {stage !== CANCELLED_STAGE && <span className="num text-[10px] opacity-70">{index + 1}</span>}
-              <span>{ORDER_STAGE_LABELS[stage]}</span>
+              {stage !== CANCELLED_STAGE && !isRescheduled && <span className="num text-[10px] opacity-70">{index + 1}</span>}
+              <span>{isRescheduled ? 'الفواتير المجدولة' : ORDER_STAGE_LABELS[stage]}</span>
               <span
                 className={`inline-flex min-w-[22px] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-num font-extrabold tabular-nums ${
                   active ? 'bg-white/20 text-white' : 'bg-white text-slate-700'
@@ -1381,7 +1423,9 @@ export default function OrderLifecycleBoardTab({
 
       <div className="app-card p-3 sm:p-4 space-y-3">
         <p className="text-xs font-semibold text-slate-500">
-          {ORDER_STAGE_HINTS[activeStage]}
+          {activeStage === RESCHEDULED_TAB
+            ? 'طلبات فشل تسليمها وأُعيدت إلى المخزن، بانتظار تاريخ إعادة الجدولة — تظهر تلقائياً في مرحلة التحميل عند حلول التاريخ.'
+            : ORDER_STAGE_HINTS[activeStage]}
           {isLoadingTab && ' اسحب أي فاتورة من المقبض (⋮⋮) أو استخدم الأسهم لترتيب الطلبات داخل كل مندوب توصيل (سيارة) — يُطبع لكل سيارة إذن تحميل منفصل بترتيبها الخاص.'}
         </p>
         <div className="flex flex-wrap items-center gap-2">
@@ -1507,6 +1551,11 @@ export default function OrderLifecycleBoardTab({
                 إلغاء المحدد ({selectedRows.length})
               </button>
             </>
+          )}
+          {isRescheduledTab && (
+            <span className="text-xs font-semibold text-amber-700">
+              تُعرض هذه الطلبات تلقائياً في «التحميل» عند حلول تاريخ إعادة الجدولة
+            </span>
           )}
           {activeStage === 'outcome' && (
             <>
@@ -1643,7 +1692,9 @@ export default function OrderLifecycleBoardTab({
         loading={isLoading}
         error={error ? 'تعذّر تحميل طلبات المنصات. أعد المحاولة لاحقاً.' : undefined}
         hasData={stageRows.length > 0}
-        empty={`لا توجد طلبات في مرحلة ${ORDER_STAGE_LABELS[activeStage]}.`}
+        empty={activeStage === RESCHEDULED_TAB
+          ? 'لا توجد فواتير مجدولة لإعادة التسليم.'
+          : `لا توجد طلبات في مرحلة ${ORDER_STAGE_LABELS[activeStage]}.`}
         table={(
           <div className="space-y-3">
             {loadingSections.map((section) => (
@@ -1751,6 +1802,15 @@ export default function OrderLifecycleBoardTab({
                                     {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
                                   </span>
                                 )}
+                                {order.stage === 'loading' && order.rescheduled_for && (
+                                  <span
+                                    className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-800"
+                                    title={order.reschedule_reason || undefined}
+                                  >
+                                    إعادة جدولة{(order.reschedule_count || 0) > 1 ? ` ×${formatNumber(order.reschedule_count || 0)}` : ''}: {formatDate(order.rescheduled_for)}
+                                    {order.reschedule_reason ? ` — ${order.reschedule_reason}` : ''}
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="text-center" onClick={(e) => e.stopPropagation()}>
@@ -1854,6 +1914,15 @@ export default function OrderLifecycleBoardTab({
                                 {formatPrepRef(prepSheets.find((s) => s.id === order.pick_wave_id)?.wave_no || '')}
                               </span>
                             )}
+                            {order.stage === 'loading' && order.rescheduled_for && (
+                              <span
+                                className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-800"
+                                title={order.reschedule_reason || undefined}
+                              >
+                                إعادة جدولة{(order.reschedule_count || 0) > 1 ? ` ×${formatNumber(order.reschedule_count || 0)}` : ''}: {formatDate(order.rescheduled_for)}
+                                {order.reschedule_reason ? ` — ${order.reschedule_reason}` : ''}
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="text-end shrink-0">
@@ -1939,13 +2008,83 @@ export default function OrderLifecycleBoardTab({
         />
       )}
 
+      {rescheduleOrder && (
+        <Modal
+          title={`إعادة جدولة التسليم — ${rescheduleOrder.external_order_id}`}
+          subtitle="لم يستلم العميل الطلب. ستُعاد الكميات المحمّلة إلى المخزن، وسيظهر الطلب تلقائياً في «التحميل» عند حلول التاريخ المحدد."
+          onClose={rescheduleOrderMutation.isPending ? () => {} : () => setRescheduleOrder(null)}
+          footer={(
+            <div className="flex w-full justify-end gap-2">
+              <button
+                type="button"
+                className="app-btn app-btn-ghost"
+                disabled={rescheduleOrderMutation.isPending}
+                onClick={() => setRescheduleOrder(null)}
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                className="app-btn app-btn-primary"
+                disabled={rescheduleOrderMutation.isPending || !rescheduleDate}
+                onClick={() => rescheduleOrderMutation.mutate(
+                  {
+                    orderId: rescheduleOrder.id,
+                    rescheduledFor: rescheduleDate,
+                    reason: rescheduleReason,
+                    employeeId,
+                  },
+                  {
+                    onSuccess: () => {
+                      const dueNow = rescheduleDate <= getTodayISO()
+                      showToast(dueNow
+                        ? 'تمت إعادة الجدولة وإرجاع الكميات إلى المخزن — الطلب متاح الآن في «التحميل»'
+                        : 'تمت إعادة الجدولة وإرجاع الكميات إلى المخزن')
+                      setRescheduleOrder(null)
+                      changeStage(dueNow ? 'loading' : RESCHEDULED_TAB)
+                    },
+                    onError: (err) => showToast((err as Error).message),
+                  }
+                )}
+              >
+                {rescheduleOrderMutation.isPending ? 'جاري الحفظ...' : 'تأكيد إعادة الجدولة'}
+              </button>
+            </div>
+          )}
+        >
+          <div className="space-y-4">
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-700">تاريخ إعادة الجدولة</label>
+              <input
+                type="date"
+                value={rescheduleDate}
+                min={getTodayISO()}
+                onChange={(e) => setRescheduleDate(e.target.value)}
+                className="app-input"
+                aria-label="تاريخ إعادة الجدولة"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-700">سبب عدم الاستلام (اختياري)</label>
+              <textarea
+                value={rescheduleReason}
+                onChange={(e) => setRescheduleReason(e.target.value)}
+                placeholder="مثال: العميل طلب التسليم في اليوم التالي"
+                className="app-input min-h-[80px]"
+                rows={3}
+              />
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {detailOrder && (
         <MarketplaceOrderDetailsModal
           order={detailOrder}
           customer={detailOrder.customer_id ? customerById.get(detailOrder.customer_id) || null : null}
           repName={repName(detailOrder.rep_id)}
           productById={productById}
-          sequenceNo={detailOrder.stage === 'loading' ? loadingDisplaySequenceById.get(detailOrder.id) || null : null}
+          sequenceNo={activeStage === 'loading' ? loadingDisplaySequenceById.get(detailOrder.id) || null : null}
           onClose={() => setDetailOrderId(null)}
         />
       )}

@@ -186,9 +186,15 @@ export default function MarketplaceOrderDetailsModal({
           {order.due_date && order.invoice_type === 'credit' && (
             <InfoBox label="تاريخ الاستحقاق" value={displayDate(order.due_date)} />
           )}
+          {order.stage === 'loading' && order.rescheduled_for && (
+            <InfoBox label="تاريخ إعادة الجدولة" value={displayDate(order.rescheduled_for)} />
+          )}
+          {(order.reschedule_count || 0) > 1 && (
+            <InfoBox label="مرات إعادة الجدولة" value={formatNumber(order.reschedule_count)} />
+          )}
         </section>
 
-        {(order.notes || order.call_note || order.cancel_reason) && (
+        {(order.notes || order.call_note || order.cancel_reason || order.reschedule_reason) && (
           <section className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 text-xs">
             {order.call_note && (
               <div>
@@ -206,6 +212,12 @@ export default function MarketplaceOrderDetailsModal({
               <div className="text-rose-700">
                 <span className="font-extrabold">سبب الإلغاء: </span>
                 <span className="font-semibold">{order.cancel_reason}</span>
+              </div>
+            )}
+            {order.reschedule_reason && (
+              <div className="text-amber-800">
+                <span className="font-extrabold">سبب إعادة الجدولة: </span>
+                <span className="font-semibold">{order.reschedule_reason}</span>
               </div>
             )}
           </section>

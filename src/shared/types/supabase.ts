@@ -1023,6 +1023,7 @@ export type Database = {
           invoice_type: string
           last_actor_employee_id: string | null
           last_actor_id: string | null
+          last_failed_delivery_at: string | null
           loading_sequence: number | null
           notes: string
           order_date: string
@@ -1031,6 +1032,9 @@ export type Database = {
           pick_wave_id: string | null
           posted_at: string | null
           rep_id: string | null
+          reschedule_count: number
+          reschedule_reason: string
+          rescheduled_for: string | null
           route_name: string
           shipped_at: string | null
           source_app: string
@@ -1071,6 +1075,7 @@ export type Database = {
           invoice_type?: string
           last_actor_employee_id?: string | null
           last_actor_id?: string | null
+          last_failed_delivery_at?: string | null
           loading_sequence?: number | null
           notes?: string
           order_date?: string
@@ -1079,6 +1084,9 @@ export type Database = {
           pick_wave_id?: string | null
           posted_at?: string | null
           rep_id?: string | null
+          reschedule_count?: number
+          reschedule_reason?: string
+          rescheduled_for?: string | null
           route_name?: string
           shipped_at?: string | null
           source_app: string
@@ -1118,6 +1126,7 @@ export type Database = {
           invoice_type?: string
           last_actor_employee_id?: string | null
           last_actor_id?: string | null
+          last_failed_delivery_at?: string | null
           loading_sequence?: number | null
           notes?: string
           order_date?: string
@@ -1126,6 +1135,9 @@ export type Database = {
           pick_wave_id?: string | null
           posted_at?: string | null
           rep_id?: string | null
+          reschedule_count?: number
+          reschedule_reason?: string
+          rescheduled_for?: string | null
           route_name?: string
           shipped_at?: string | null
           source_app?: string
@@ -2801,6 +2813,15 @@ export type Database = {
         }[]
       }
       rep_has_permission: { Args: { p_key: string }; Returns: boolean }
+      reschedule_marketplace_order: {
+        Args: {
+          p_employee_id?: string
+          p_order_id: string
+          p_reason?: string
+          p_rescheduled_for: string
+        }
+        Returns: undefined
+      }
       resolve_line_packaging: {
         Args: {
           p_product_id: string
